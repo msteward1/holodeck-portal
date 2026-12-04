@@ -350,7 +350,7 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 <h2>Deploying</h2>
 <p>Click <span class="ui">Deploy lab</span>. The portal reserves the network slot and Holorouter, queues the deployment and opens the lab's <span class="ui">Activity</span> tab with the live output. The lab is <span class="pill muted">Queued</span> until the job starts, then <span class="pill info">Deploying</span>.</p>
 <div class="callout info"><span class="t">How long does it take?</span>From under an hour for a small VVF lab to many hours for a VCF full stack. You can close the browser: the deployment continues and you get a notification when it finishes.</div>
-<div class="callout warn"><span class="t">VCF 9.1 with an online depot</span>Holodeck needs an activation code generated for the VCF Installer's Download Service ID. When the deployment reaches that point, the job asks you for it in the portal. See <a href="#prompts" data-goto="prompts">Answering prompts</a>.</div>
+<div class="callout warn"><span class="t">VCF 9.1 with an online depot</span>Holodeck needs an activation code generated for the VCF Installer's Download Service ID. It can't be entered in advance: when the deployment reaches the depot setup (after the VCF Installer is deployed), Holodeck reports that the token isn't valid and the job asks you for the code in the portal. If a depot type is greyed out on the deploy form, the configuration isn't set up for it; choose the other one or ask an administrator. See <a href="#prompts" data-goto="prompts">Answering prompts</a>.</div>
 </section>
 
 <section class="section" id="prompts" data-title="Answering prompts" data-group="Working with labs">
@@ -371,7 +371,7 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 <p>Secret answers (when Holodeck asks for a password or code with hidden input) are typed into a masked field. Answers are passed to Holodeck and not stored; the audit log records only that a prompt was answered.</p>
 
 <h2>The VCF 9.1 activation code</h2>
-<p>For VCF 9.1 with an online depot, Holodeck prints the VCF Installer's Download Service ID and waits for an activation code. Generate the code for that ID on the Broadcom support portal, then paste it into the prompt bar.</p>
+<p>For VCF 9.1 with an online depot, Holodeck first warns that the token is not valid (the portal has no code to give it yet), then waits for an activation code. Generate the code for that ID on the Broadcom support portal, then paste it into the prompt bar.</p>
 
 <div class="callout info"><span class="t">Answered automatically</span>Some questions, such as the confirmation when you remove a lab, are answered by the portal itself. The log then shows "(answered automatically by the portal)".</div>
 

@@ -7,11 +7,14 @@ export function FieldForm({
   values,
   onChange,
   columns = 2,
+  unavailable,
 }: {
   fields: FieldDef[];
   values: Record<string, unknown>;
   onChange: (name: string, value: unknown) => void;
   columns?: 1 | 2;
+  /** Select options that can't be used right now, per field: shown greyed out and not selectable. */
+  unavailable?: Record<string, string[]>;
 }) {
   const booleans = fields.filter((f) => f.type === 'boolean');
   const others = fields.filter((f) => f.type !== 'boolean');
@@ -30,7 +33,7 @@ export function FieldForm({
               }
               help={f.help}
             >
-              <FieldInput field={f} value={values[f.name]} onChange={(v) => onChange(f.name, v)} />
+              <FieldInput field={f} value={values[f.name]} unavailable={unavailable?.[f.name]} onChange={(v) => onChange(f.name, v)} />
             </Field>
           ))}
         </div>
@@ -46,14 +49,15 @@ export function FieldForm({
   );
 }
 
-function FieldInput({ field, value, onChange }: { field: FieldDef; value: unknown; onChange: (v: unknown) => void }) {
+function FieldInput({ field, value, unavailable, onChange }: { field: FieldDef; value: unknown; unavailable?: string[]; onChange: (v: unknown) => void }) {
   switch (field.type) {
     case 'select':
       return (
         <select className="input" value={String(value ?? '')} onChange={(e) => onChange(e.target.value)}>
           {(field.options ?? []).map((o) => (
-            <option key={o} value={o}>
+            <option key={o} value={o} disabled={unavailable?.includes(o)}>
               {o === '' ? '— none —' : o}
+              {unavailable?.includes(o) ? ' (not set up)' : ''}
             </option>
           ))}
         </select>

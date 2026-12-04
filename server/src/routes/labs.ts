@@ -16,6 +16,7 @@ import {
   day2Lab,
   deployLab,
   deployPreflight,
+  depotAvailability,
   diagnosticsLab,
   extendLease,
   getConfig,
@@ -117,6 +118,11 @@ export async function labRoutes(app: FastifyInstance) {
       routers: isAdmin ? eligibleRouters(user, undefined, cfgId).map((r) => ({ id: r.id, name: r.name, slot: r.slot })) : undefined,
       // Versions some free router (the pinned one, if any) has the installation files for.
       versionAvailability: versionAvailability(user, routerId, cfgId),
+      // Depot types this configuration is set up for (the deploy form greys out the others).
+      depotAvailability: (() => {
+        const cfg = getConfig(cfgId);
+        return cfg ? depotAvailability(cfg, body.options?.version, Boolean(body.options?.ProvisionOnly)) : undefined;
+      })(),
       dnsDomainTemplate: getSettings().network.dnsDomainTemplate,
       // What a blank instance ID becomes on this router's slot.
       suggestedInstanceId: router ? suggestedInstanceId(router.slot) : null,

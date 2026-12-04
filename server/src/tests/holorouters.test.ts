@@ -111,8 +111,9 @@ test('the first lab gets slot 1, a per-lab DNS domain and the portal\'s config c
   const deploy = spec.steps.find((s: { command: string }) => s.command === 'New-HoloDeckInstance');
   // Users can't override the domain; it comes from the template.
   assert.equal(deploy.params.DNSDomain, 'lab01.vcf.lab');
-  // Every router gets the portal's copy of the configuration first.
+  // Every router gets the portal's copy of the configuration first; a new deployment reruns Holodeck's prechecks and resets its deployment flags.
   assert.equal(spec.steps[0].command, 'HP-SyncConfig');
+  assert.equal(spec.steps[0].params.NewDeployment, true);
 });
 
 test('the next lab goes to the secondary, with its profile placement and a config copy', () => {
@@ -127,6 +128,8 @@ test('the next lab goes to the secondary, with its profile placement and a confi
   assert.equal(spec.env.cluster_name, 'Cluster2');
   assert.equal(spec.env.datastore_name, 'DS2');
   assert.equal(spec.env.trunk_port_group_name, 'TrunkA2');
+  // VCF 9.1 online without a stored token: a placeholder, so Holodeck reaches the depot setup and asks for the code.
+  assert.equal(spec.env.brcm_build_token, 'activation-code-requested-at-depot-setup');
   const deploy = spec.steps.find((s: { command: string }) => s.command === 'New-HoloDeckInstance');
   assert.deepEqual([deploy.params.CIDR].flat(), ['10.3.0.0/20']);
   assert.deepEqual([deploy.params.VLANRangeStart].flat().map(Number), [300]);
@@ -376,4 +379,25 @@ test('a first router can be imported without a capacity profile and then serves 
   assert.equal(routerServesConfig(r, 1), true);
   assert.equal(routerServesConfig(r, 999), true);
   assert.equal(get<{ details: string }>("SELECT details FROM audit WHERE action = 'holorouter.import' ORDER BY id DESC LIMIT 1")!.details.includes('"profile":null'), true);
+});
+
+test('depot readiness: online needs a token before VCF 9.1, offline needs the depot address', async () => {
+  const { depotProblem, depotAvailability } = await import('../labs.js');
+  const { encrypt } = await import('../crypto.js');
+  const none = { name: 'Lab A', depot_secret: null };
+  assert.match(depotProblem(none, 'Online', '9.0.2.0')!, /Lab A has no Broadcom download token.*VCF 9\.0\.2\.0.*Admin → Configurations → Lab A → Depot & placement/);
+  assert.equal(depotProblem(none, undefined, '9.1.0.0'), null, 'online is the default; 9.1 asks for its activation code during the job');
+  assert.match(depotProblem(none, 'Offline', '9.1.0.0')!, /no offline depot set up/);
+  assert.deepEqual(depotAvailability(none, '9.0.2.0'), { Online: false, Offline: false });
+  // 9.1 ProvisionOnly never connects to a depot, so it needs no depot details; 9.0's does.
+  assert.equal(depotProblem(none, 'Offline', '9.1.0.0', true), null);
+  assert.match(depotProblem(none, 'Offline', '9.0.2.0', true)!, /no offline depot set up/);
+  // VCF 5.x doesn't use the depot settings.
+  assert.equal(depotProblem(none, 'Online', '5.2.4.0'), null);
+  const ready = { name: 'Lab B', depot_secret: encrypt({ buildToken: FAKE_PW, offline: { ip: '192.0.2.50', port: '443' } }) };
+  assert.equal(depotProblem(ready, 'Online', '9.0.2.0'), null);
+  assert.equal(depotProblem(ready, 'Offline', '9.0.2.0'), null);
+  // Preflight reports it, so the deploy form explains and the server refuses.
+  const problems = deployPreflight(user(), getConfig(1), { mode: 'VVF', version: '9.0.2.0', DepotType: 'Offline' } as never);
+  assert.ok(problems.some((p) => /no offline depot set up/.test(p)), problems.join(' | '));
 });

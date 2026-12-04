@@ -492,7 +492,7 @@ function DepotTab({ c, onSaved }: { c: ConfigDetailData; onSaved: () => void }) 
       <div className="panel space-y-4 p-5">
         <h3 className="font-medium text-white">Depot access</h3>
         <p className="text-sm text-slate-400">Stored encrypted and passed to Holodeck as environment variables. Leave secret fields blank to keep the saved value.</p>
-        <Field label="Broadcom download token" help={c.depot.buildToken ? 'A token is saved.' : 'Used for VCF 9.0 and earlier. VCF 9.1 asks for an activation code during the deployment.'}>
+        <Field label="Broadcom download token" help={c.depot.buildToken ? 'A token is saved.' : 'Needed for online-depot deployments of VCF 9.0 and earlier. VCF 9.1 asks for an activation code during the deployment instead.'}>
           <input className="input" type="password" autoComplete="off" placeholder={c.depot.buildToken} value={token} onChange={(e) => setToken(e.target.value)} />
         </Field>
         <Toggle checked={Boolean(proxy.enabled)} onChange={(v) => setProxy({ ...proxy, enabled: v })} label="Use a proxy to reach the online depot" />

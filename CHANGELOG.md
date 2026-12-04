@@ -2,6 +2,27 @@
 
 All notable changes for users of Holodeck Portal. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.3
+
+1.0.2 was not released; its changes are part of this version.
+
+
+- Fix: redeploying a lab on a Holorouter that had deployed the same configuration before failed at once (empty
+  datastore and port group). Every new deployment now reruns Holodeck's prechecks, so placement always follows the
+  router's current capacity profile, and other jobs keep the placement the prechecks chose on that router.
+- Fix: a deployment could inherit options from an earlier lab of the same configuration (for example a VCF
+  management domain deployed as provision-only), because Holodeck keeps its deployment flags (VVF, management only,
+  provision only, edge clusters, VCF Automation, Supervisor) and the VCF Installer's depot settings (offline depot,
+  proxy) in the configuration file and never clears them. An online deployment could therefore use an earlier lab's
+  offline depot. Every new deployment now starts them from Holodeck's defaults; other jobs see the settings of the lab
+  their router deployed.
+- Fix: a deployment from a depot the configuration isn't set up for (online without a Broadcom download token, or
+  offline without the depot's address) now stops before it starts, with a message that names the configuration and
+  where to fix it. The deploy form greys out depot types that aren't set up and defaults to one that is. VCF 9.1
+  Provision-only deployments need no depot details (they stop before the depot is used).
+- VCF 9.1 online depots: the deployment asks for the VCF Installer's activation code when it reaches the depot setup,
+  also when no token is stored for the configuration.
+
 ## 1.0.1
 
 Source-only release: no change to the portal, and no new downloads (use 1.0.0's).

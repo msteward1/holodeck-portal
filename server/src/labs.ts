@@ -119,6 +119,45 @@ export interface Placement {
   portGroup?: string;
 }
 
+/**
+ * Placeholder for VCF 9.1 online depots without a stored token. Holodeck's unattended mode (-DeveloperMode) reads the
+ * token at the start of every deployment and stops if it is missing. A 9.1 activation code belongs to the VCF
+ * Installer the deployment creates, so it can't be known in advance: with this value Holodeck reaches the depot setup,
+ * the Installer rejects it, and Holodeck asks for the activation code, which the portal relays to the user.
+ */
+export const ACTIVATION_CODE_PLACEHOLDER = 'activation-code-requested-at-depot-setup';
+
+const isV91 = (version?: string) => Boolean(version?.startsWith('9.1'));
+
+/**
+ * Why this configuration can't deploy from the chosen depot (null = it can). Holodeck only uses the depot settings for
+ * VCF 9.x. ProvisionOnly stops before the VCF Installer connects to the depot on 9.1, but still sets it up on 9.0.
+ */
+export function depotProblem(cfg: Pick<ConfigRow, 'name' | 'depot_secret'>, depotType: string | undefined, version?: string, provisionOnly?: boolean): string | null {
+  if (version && !version.startsWith('9.')) return null;
+  const depot = decrypt<DepotSecret>(cfg.depot_secret, {});
+  if ((depotType ?? 'Online') === 'Online') {
+    if (depot.buildToken || isV91(version)) return null;
+    return `${cfg.name} has no Broadcom download token, so it can't deploy${version ? ` VCF ${version}` : ''} from the online depot. An administrator can add the token under Admin → Configurations → ${cfg.name} → Depot & placement, or choose the offline depot.`;
+  }
+  if ((depot.offline?.ip && depot.offline?.port) || (provisionOnly && isV91(version))) return null;
+  return `${cfg.name} has no offline depot set up (address and port), so it can't deploy${version ? ` VCF ${version}` : ''} from the offline depot. An administrator can add it under Admin → Configurations → ${cfg.name} → Depot & placement, or choose the online depot${isV91(version) ? ' or Provision only' : ''}.`;
+}
+
+/** Which depot types this configuration is ready for, for the deploy form. */
+export function depotAvailability(cfg: Pick<ConfigRow, 'name' | 'depot_secret'>, version?: string, provisionOnly?: boolean) {
+  return { Online: !depotProblem(cfg, 'Online', version, provisionOnly), Offline: !depotProblem(cfg, 'Offline', version, provisionOnly) };
+}
+
+/** Job environment for a deployment: holodeckEnv plus the 9.1 activation-code placeholder where needed. */
+function deployEnv(cfg: ConfigRow, lab: LabRow, options: DeployOptions): Record<string, string> {
+  const env = holodeckEnv(cfg, lab);
+  if ((options.DepotType ?? 'Online') === 'Online' && isV91(options.version) && !env.brcm_build_token) {
+    env.brcm_build_token = ACTIVATION_CODE_PLACEHOLDER;
+  }
+  return env;
+}
+
 // ---------------------------------------------------------------------------
 // Lookups
 // ---------------------------------------------------------------------------
@@ -222,13 +261,18 @@ const importStep = (cfg: ConfigRow, site: string): JobStep => ({
 
 /**
  * Every job's router gets the portal's master copy of the Holodeck configuration first; HP-SyncConfig keeps the
- * router's own state fields (instance binding, precheck flags, state and log files).
+ * router's own state fields (instance binding, precheck flags and the placement they chose, state and log files).
+ * A new deployment reruns Holodeck's prechecks, so the placement always follows the router's current capacity profile,
+ * and starts Holodeck's sticky deployment flags (isVVF, isProvisionOnly, ...) from false, so nothing carries over from
+ * an earlier lab; a retry keeps both, because Holodeck resumes from its state file.
  */
-export function syncSteps(cfg: Pick<ConfigRow, 'config_id'>, router: RouterRow | undefined): JobStep[] {
+export function syncSteps(cfg: Pick<ConfigRow, 'config_id'>, router: RouterRow | undefined, opts: { newDeployment?: boolean } = {}): JobStep[] {
   if (!router) return [];
   const files = configFilesForSync(cfg.config_id);
   if (!files.a) throw new HttpError(409, `The portal has no Holodeck configuration files for '${cfg.config_id}'.`);
-  return [{ title: `Copy Holodeck config ${cfg.config_id} to ${router.name}`, command: 'HP-SyncConfig', params: { ConfigID: cfg.config_id, Files: files }, redact: ['Files'] }];
+  const params: Record<string, unknown> = { ConfigID: cfg.config_id, Files: files };
+  if (opts.newDeployment) params.NewDeployment = true;
+  return [{ title: `Copy Holodeck config ${cfg.config_id} to ${router.name}`, command: 'HP-SyncConfig', params, redact: ['Files'] }];
 }
 
 const snapshotSteps = (lab: Pick<LabRow, 'instance_id' | 'deploy_site'>): JobStep[] => [
@@ -292,6 +336,10 @@ export function deployPreflight(user: UserRow, cfg: ConfigRow | undefined, optio
     if (!isEntitled(user, cfg)) problems.push('You are not entitled to deploy from this configuration.');
     const holo = readHoloConfig(cfg.config_id, 'a');
     if (!holo.exists) problems.push(`Holodeck configuration files for '${cfg.config_id}' were not found.`);
+    if (options) {
+      const depot = depotProblem(cfg, options.DepotType, options.version, Boolean(options.ProvisionOnly));
+      if (depot) problems.push(depot);
+    }
     // Instances the portal doesn't manage are found per router by its checks (they block that router).
   }
   if (owner) {
@@ -405,9 +453,9 @@ export function deployLab(user: UserRow, req: DeployRequest, ip?: string): LabRo
     routerId: lab.holorouter_id,
     configId: cfg!.id,
     userId: user.id,
-    env: holodeckEnv(cfg!, lab),
+    env: deployEnv(cfg!, lab, options),
     steps: [
-      ...syncSteps(cfg!, router),
+      ...syncSteps(cfg!, router, { newDeployment: true }),
       importStep(cfg!, site.site),
       { title: `Deploy ${options.mode} ${options.version} as instance ${lab.instance_id}`, command: 'New-HoloDeckInstance', params },
       importStep(cfg!, site.site),
@@ -427,6 +475,8 @@ export function retryDeploy(user: UserRow, lab: LabRow, ip?: string) {
   assertIdle(lab);
   const cfg = getConfig(lab.config_id)!;
   const options = parseJson<DeployOptions>(lab.options, {} as DeployOptions);
+  const depot = depotProblem(cfg, options.DepotType, options.version, Boolean(options.ProvisionOnly));
+  if (depot) throw new HttpError(409, depot);
   const site = deploySite(lab);
   const job = createJob({
     type: 'lab-deploy',
@@ -434,7 +484,7 @@ export function retryDeploy(user: UserRow, lab: LabRow, ip?: string) {
     routerId: lab.holorouter_id,
     configId: cfg.id,
     userId: user.id,
-    env: holodeckEnv(cfg, lab),
+    env: deployEnv(cfg, lab, options),
     steps: [
       ...syncSteps(cfg, labRouter(lab)),
       importStep(cfg, site.site),

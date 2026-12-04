@@ -619,10 +619,30 @@ function HP-SyncConfig {
     <#
       Runs ON a secondary Holorouter before a deployment: writes the portal's copy of a Holodeck
       configuration (from the primary). Router-specific fields are kept from the router's own files:
-      instance binding, precheck flags, and holorouterStatus, which reflects whether Holodeck has
-      already configured this router's network (always for this router's own slot).
+      instance binding, precheck flags and the placement the prechecks chose, and holorouterStatus, which
+      reflects whether Holodeck has already configured this router's network (always for this router's own slot).
+      The deployment flags in holodeck-sddc (isVVF, isManagementOnly, isProvisionOnly, ...) are router state too:
+      New-HoloDeckInstance sets them to "true" from its switches and Holodeck never clears them, so they describe the
+      lab this router deployed last. -NewDeployment clears the precheck flags (Holodeck checks and places again) and
+      resets the deployment flags and the VCF Installer's depot settings (the new command line and depot answers set
+      them), so nothing carries over from an earlier lab.
     #>
-    param([Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9]+$')][string]$ConfigID, [Parameter(Mandatory)][hashtable]$Files)
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9]+$')][string]$ConfigID,
+        [Parameter(Mandatory)][hashtable]$Files,
+        # New deployments: forget the router's precheck result so Holodeck runs its prechecks again and picks the
+        # placement this router's capacity profile gives now (datastore, port group, cluster, resource pool), and
+        # start every deployment flag from false.
+        [switch]$NewDeployment
+    )
+    # Holodeck's prechecks write these target fields (Set-HoloDeckConfig), and later steps, day-2 actions included,
+    # read them without running the prechecks again. They describe where THIS router placed its labs, so they are
+    # router state like the precheck flags: the router's own values win over the portal's copy.
+    $placementFields = 'datacenter', 'cluster', 'resourcePool', 'datastore-a', 'datastore-b', 'networkPortGroup-a', 'networkPortGroup-b', 'targetHostApiType', 'isDeprecatedCPU'
+    # Set-HoloDeckConfig sets these per site from New-HoloDeckInstance's switches and nothing resets them.
+    $deploymentFlags = 'isManagementOnly', 'isVVF', 'isProvisionOnly', 'isNsxEdgeClusterMgmtDomain', 'isNsxEdgeClusterWkldDomain',
+        'isVnaClustersMgmtDomain', 'isVnaClustersWkldDomain', 'isVcfAutomationDeployment', 'isSupervisorMgmtDomainDeployment',
+        'isSupervisorWldDomainDeployment'
     # HP_HOLODECK_RUNTIME only for tests; Holodeck's runtime folder otherwise.
     $runtime = if ($env:HP_HOLODECK_RUNTIME) { $env:HP_HOLODECK_RUNTIME } else { '/holodeck-runtime' }
     $dir = "$runtime/config"
@@ -640,8 +660,56 @@ function HP-SyncConfig {
         # Holodeck's template has these too (default null) and Holodeck assigns them directly (Start-HoloDeckPrecheck
         # sets isPreCheckCompleted-<site>): always present, the router's own value or null (= run the precheck).
         foreach ($k in 'isPreCheckCompleted-a', 'isPreCheckCompleted-b') {
-            $own = if ($existing -and $existing.PSObject.Properties[$k]) { $existing.$k } else { $null }
+            $own = if (-not $NewDeployment -and $existing -and $existing.PSObject.Properties[$k]) { $existing.$k } else { $null }
             $c | Add-Member -NotePropertyName $k -NotePropertyValue $own -Force
+        }
+        if ($existing -and $existing.target -and $c.target) {
+            foreach ($k in $placementFields) {
+                $own = $existing.target.PSObject.Properties[$k]
+                if ($own -and $null -ne $own.Value -and "$($own.Value)" -ne '') {
+                    $c.target | Add-Member -NotePropertyName $k -NotePropertyValue $own.Value -Force
+                }
+            }
+        }
+        $sddc = $c.'holodeck-sddc'
+        if ($sddc) {
+            foreach ($siteKey in @($sddc.PSObject.Properties.Name)) {
+                $section = $sddc.$siteKey
+                if ($section -isnot [psobject]) { continue }
+                $ownSection = if ($existing -and $existing.'holodeck-sddc') { $existing.'holodeck-sddc'.$siteKey } else { $null }
+                foreach ($k in $deploymentFlags) {
+                    if ($NewDeployment) {
+                        $section | Add-Member -NotePropertyName $k -NotePropertyValue $false -Force
+                    } elseif ($ownSection -and $ownSection.PSObject.Properties[$k]) {
+                        $section | Add-Member -NotePropertyName $k -NotePropertyValue $ownSection.$k -Force
+                    }
+                }
+                # The VCF Installer's depot settings stick the same way: an offline deployment sets depotType
+                # "offline" and the depot address, a proxy sets depotProxyEnabled, and nothing sets them back (the
+                # online path never writes "online"). A new deployment starts from Holodeck's template defaults and
+                # its own -DepotType and depot/proxy answers fill them in again.
+                $installer = $section.'vcf-installer'
+                if ($installer -is [psobject]) {
+                    if ($NewDeployment) {
+                        $installer | Add-Member -NotePropertyName depotType -NotePropertyValue 'online' -Force
+                        $installer | Add-Member -NotePropertyName onlineDepotDetails -Force -NotePropertyValue ([pscustomobject][ordered]@{
+                            depotProxyEnabled = $false
+                            depotProxyDetails = [pscustomobject][ordered]@{
+                                protocol = 'HTTPS'; ProxyAddress = ''; ProxyPort = ''; isAuthenticated = $false
+                                authDetails = [pscustomobject][ordered]@{ username = ''; password = '' }
+                            }
+                        })
+                        $installer | Add-Member -NotePropertyName offlineDepotDetails -Force -NotePropertyValue ([pscustomobject][ordered]@{
+                            hostname = ''; port = ''; username = ''; password = ''; protocol = ''
+                        })
+                    } elseif ($ownSection -and $ownSection.'vcf-installer') {
+                        foreach ($k in 'depotType', 'onlineDepotDetails', 'offlineDepotDetails') {
+                            $own = $ownSection.'vcf-installer'.PSObject.Properties[$k]
+                            if ($own) { $installer | Add-Member -NotePropertyName $k -NotePropertyValue $own.Value -Force }
+                        }
+                    }
+                }
+            }
         }
         $c | Add-Member -NotePropertyName holorouterStatus -NotePropertyValue $(if ($configured) { 'Configured' } else { 'NotConfigured' }) -Force
         # The state and log files are per host: the primary's paths don't exist here. Keep this router's

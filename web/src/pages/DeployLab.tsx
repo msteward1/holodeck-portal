@@ -45,6 +45,8 @@ interface Preflight {
   suggestedInstanceId?: string | null;
   /** Whether some free router (the pinned one, if any) has each version's installation files. */
   versionAvailability?: Record<string, boolean>;
+  /** Depot types the configuration is set up for (Online: download token or VCF 9.1; Offline: depot address). */
+  depotAvailability?: Record<'Online' | 'Offline', boolean>;
 }
 
 export function DeployLab() {
@@ -65,6 +67,8 @@ export function DeployLab() {
   const [opts, setOpts] = useState<Record<string, unknown>>({});
   const [preflight, setPreflight] = useState<Preflight | null>(null);
   const [busy, setBusy] = useState(false);
+  // Whether the user picked the depot type: until then it follows what the configuration is set up for.
+  const [depotChosen, setDepotChosen] = useState(false);
 
   const allFields = meta?.deployFields ?? [];
   const isAdmin = user?.role === 'admin';
@@ -81,6 +85,7 @@ export function DeployLab() {
     if (!cfg) return;
     const d = cfg.defaults as Record<string, unknown>;
     setOpts({ ...fieldDefaults(allFields), ...d });
+    setDepotChosen(false);
     if (typeof d.mode === 'string') setMode(d.mode as DeployMode);
     if (typeof d.version === 'string') setVersion(d.version);
     else if (cfg.version) setVersion(cfg.version);
@@ -88,6 +93,14 @@ export function DeployLab() {
   useEffect(() => {
     if (meta) setLeaseDays(meta.lease.defaultDays);
   }, [meta]);
+  // Default to a depot type the configuration is set up for.
+  useEffect(() => {
+    const avail = preflight?.depotAvailability;
+    if (!avail || depotChosen) return;
+    const current = (opts.DepotType as 'Online' | 'Offline' | undefined) ?? 'Online';
+    const other = current === 'Online' ? 'Offline' : 'Online';
+    if (!avail[current] && avail[other]) setOpts((o) => ({ ...o, DepotType: other }));
+  }, [preflight, depotChosen, opts.DepotType]);
 
   // Preflight: quota, capacity, entitlement and the address that will be assigned.
   useEffect(() => {
@@ -232,7 +245,15 @@ export function DeployLab() {
 
           <section className="panel p-5">
             <h2 className="label-caps mb-4">4 · Holodeck options</h2>
-            <FieldForm fields={fields} values={optionValues} onChange={(n, v) => setOpts((o) => ({ ...o, [n]: v }))} />
+            <FieldForm
+              fields={fields}
+              values={optionValues}
+              unavailable={{ DepotType: (['Online', 'Offline'] as const).filter((d) => preflight?.depotAvailability && !preflight.depotAvailability[d]) }}
+              onChange={(n, v) => {
+                if (n === 'DepotType') setDepotChosen(true);
+                setOpts((o) => ({ ...o, [n]: v }));
+              }}
+            />
           </section>
         </div>
 
@@ -304,10 +325,10 @@ export function DeployLab() {
             </pre>
           </div>
 
-          {opts.DepotType === 'Online' && version.startsWith('9.1') && (
+          {opts.DepotType === 'Online' && version.startsWith('9.1') && !opts.ProvisionOnly && (
             <InfoNote>
-              VCF 9.1 online depots need an activation code generated for the VCF Installer's Download Service ID. When the deployment reaches that point,
-              the job will ask you for it here in the portal.
+              VCF 9.1 online depots need an activation code generated for the new VCF Installer's Download Service ID, so it can't be entered in
+              advance. When the deployment reaches the depot setup, the job will ask you for it here in the portal: keep the lab page open.
             </InfoNote>
           )}
 
