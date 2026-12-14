@@ -107,3 +107,17 @@ test('expiry warnings at 30 and 7 days, once per certificate', () => {
   assert.equal(sent.length, 1);
   assert.match(sent[0], /^cert-expiry-30:/);
 });
+
+test('PEM blocks are split with a linear scan: order, labels, junk between, and crafted input stays fast', () => {
+  const block = (label: string, body: string) => `-----BEGIN ${label}-----\n${body}\n-----END ${label}-----`;
+  const text = `junk\n${block('CERTIFICATE', 'AAA')}\nmore junk\n${block('RSA PRIVATE KEY', 'KKK')}\n${block('CERTIFICATE', 'BBB')}\n`;
+  assert.deepEqual(cert.pemBlocks(text), [block('CERTIFICATE', 'AAA'), block('CERTIFICATE', 'BBB')]);
+  assert.deepEqual(cert.pemBlocks(text, ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY']), [block('RSA PRIVATE KEY', 'KKK')]);
+  assert.deepEqual(cert.pemBlocks('-----BEGIN CERTIFICATE-----\nno end'), []);
+  assert.deepEqual(cert.pemBlocks(''), []);
+  // Many BEGIN lines and no END made the old regex quadratic; this must finish quickly.
+  const crafted = '-----BEGIN CERTIFICATE-----\n'.repeat(100_000);
+  const t0 = Date.now();
+  assert.deepEqual(cert.pemBlocks(crafted), []);
+  assert.ok(Date.now() - t0 < 1000, `took ${Date.now() - t0} ms`);
+});

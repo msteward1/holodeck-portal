@@ -546,7 +546,7 @@ function Day2Modal({ lab, action, onClose, onStarted }: { lab: Lab; action: Acti
 }
 
 function SettingsTab({ lab, onChanged }: { lab: Lab; onChanged: () => void }) {
-  const { user } = useApp();
+  const { user, toast } = useApp();
   const run = useAction();
   const navigate = useNavigate();
   const isAdmin = user?.role === 'admin';
@@ -579,9 +579,12 @@ function SettingsTab({ lab, onChanged }: { lab: Lab; onChanged: () => void }) {
           className="btn-primary"
           onClick={() =>
             run(
-              () => api.patch(`/api/labs/${lab.id}`, { name, description, ...(isAdmin && ownerId !== lab.owner?.id ? { ownerId } : {}) }),
+              () => api.patch<{ warning?: string }>(`/api/labs/${lab.id}`, { name, description, ...(isAdmin && ownerId !== lab.owner?.id ? { ownerId } : {}) }),
               'Saved',
-            ).then(onChanged)
+            ).then((r) => {
+              if (r?.warning) toast(r.warning, 'error');
+              onChanged();
+            })
           }
         >
           Save

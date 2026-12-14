@@ -2,6 +2,20 @@
 
 All notable changes for users of Holodeck Portal. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.4
+
+- Security: transferring or removing a lab now also ends webtop desktops that were already open through the
+  portal's webtop gateway. Previously only new connections were refused, so a former owner's open desktop could keep
+  working. If the portal can't confirm the connections are closed, a transfer shows a warning and a removal notifies
+  administrators.
+- Security: dependency updates (glob, minimatch, brace-expansion) for published advisories.
+- Hardening: staged update folders accept only a plain x.y.z version, and certificate bundles are split without a
+  regular expression that could be made slow by crafted input.
+- Fix: error messages from PowerCLI and PowerShell (for example a failed vCenter sign-in) no longer show raw colour
+  codes in job, lab and router errors and in notifications.
+- Webtop gateway relays always run as processes of the portal; the systemd relay mode, whose unit was never shipped,
+  is removed.
+
 ## 1.0.3
 
 1.0.2 was not released; its changes are part of this version.

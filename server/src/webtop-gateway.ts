@@ -17,18 +17,15 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import { config } from './config.js';
 import { getSecret, getSettings } from './settings.js';
 
-const execFileP = promisify(execFile);
 
 export const GATEWAY_BASE_PORT = 8440;
 export const GATEWAY_MAX_SLOT = 32;
 const RELAY_BASE_PORT = 31000;
-const UNIT = 'holodeck-portal-webtop';
 
 export type WebtopMode = 'direct' | 'portal' | 'portal-only';
 export const WEBTOP_MODES: WebtopMode[] = ['direct', 'portal', 'portal-only'];
@@ -43,7 +40,7 @@ export interface GatewayRouter {
   webtop_mode?: string | null;
 }
 
-/** The router is also the portal's own host (e.g. a former primary during the move to a portal appliance). */
+/** The router is also the portal's own host (a portal container running on a Holorouter). */
 export function hostsPortal(router: Pick<GatewayRouter, 'address'> & { mgmt_ip?: string | null }): boolean {
   const own = Object.values(os.networkInterfaces()).flat().map((a) => a?.address).filter(Boolean);
   return own.includes(router.mgmt_ip ?? '\0') || own.includes(router.address) || ['localhost', '127.0.0.1', os.hostname()].includes(router.address);
@@ -110,11 +107,10 @@ export function webtopAuthorization(): string | null {
 }
 
 // ---------------------------------------------------------------------------
-// Relays (systemd template units) and the router firewall
+// Relays and the router firewall
 // ---------------------------------------------------------------------------
 
 function relayDir() {
-  // The portal's unit has /etc read-only (ProtectSystem=full); relay settings live with its data.
   return path.join(config.dataDir, 'webtop');
 }
 
@@ -122,19 +118,16 @@ function relayEnv(router: GatewayRouter) {
   return `ADDRESS=${router.address}\nLOCAL_PORT=${upstreamPort(router)}\nSSH_DIR=${config.sshDir}\n`;
 }
 
+/** How relays run: 'process' (children of the portal, supervised here) or 'off' (tests). */
+const relayMode = (): 'process' | 'off' => config.relayMode;
+
 /**
- * How relays run: 'systemd' (template unit, survives portal restarts), 'process' (children of the portal, supervised
- * here; containers have no systemd) or 'off' (tests).
+ * One relay per router: a socat listener that forks a worker (with its own ssh) for every connection. The listener
+ * leads its own process group, and stopping a relay signals that whole group, so open connections end with it:
+ * signalling only the listener would leave its workers, and the desktops they carry, running.
  */
-const relayMode = (): 'systemd' | 'process' | 'off' => config.relayMode;
-
-async function systemctl(...args: string[]) {
-  if (relayMode() !== 'systemd') return;
-  await execFileP('systemctl', args, { timeout: 30_000 });
-}
-
-/** Relays as child processes (process mode): restarted when they exit, until they're no longer wanted. */
-const children = new Map<string, { env: string; child: ChildProcess | null; stopped: boolean }>();
+type Relay = { env: string; child: ChildProcess | null; stopped: boolean };
+const children = new Map<string, Relay>();
 
 function parseEnv(env: string): Record<string, string> {
   return Object.fromEntries(env.split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2) as [string, string]));
@@ -151,39 +144,72 @@ function startChild(id: string, env: string) {
     '-o', 'BatchMode=yes', '-o', 'IgnoreUnknown=WarnWeakCrypto', '-o', 'WarnWeakCrypto=no', '-o', 'ControlPath=none', '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=30',
     '-o', 'LogLevel=ERROR', `root@${e.ADDRESS}`, 'socat', 'STDIO', 'TCP\\:127.0.0.1\\:30000',
   ].join(' ');
-  const child = spawn('socat', [`TCP-LISTEN:${e.LOCAL_PORT},bind=127.0.0.1,fork,reuseaddr`, `EXEC:${ssh}`], { stdio: 'ignore' });
+  // detached: the listener starts a new process group (never the portal's own), which its workers inherit.
+  const child = spawn(relayCommand(), [`TCP-LISTEN:${e.LOCAL_PORT},bind=127.0.0.1,fork,reuseaddr`, `EXEC:${ssh}`], { stdio: 'ignore', detached: true });
   entry.child = child;
   child.on('exit', () => {
     if (entry.child !== child) return;
     entry.child = null;
+    // Workers of a listener that died on its own would otherwise keep running, outside any later stop.
+    try {
+      if (child.pid) signalGroup(child.pid, 'SIGTERM');
+    } catch (err) {
+      console.error(`webtop relay ${id}: ending its connections failed`, err);
+    }
     if (!entry.stopped) setTimeout(() => !entry.stopped && !entry.child && startChild(id, entry.env), 5000).unref();
   });
   child.on('error', (err) => console.error(`webtop relay ${id} failed to start`, err));
 }
 
-function stopChild(id: string) {
-  const entry = children.get(id);
-  if (!entry) return;
-  entry.stopped = true;
-  entry.child?.kill('SIGTERM');
-  children.delete(id);
+/** The relay program; tests point this at a stand-in. */
+const relayCommand = () => process.env.HP_RELAY_SOCAT || 'socat';
+
+/** Signals every process in a group; false when none is left. */
+function signalGroup(pgid: number, signal: NodeJS.Signals | 0) {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ESRCH') return false;
+    throw err;
+  }
 }
 
-/** Starts, restarts or stops one relay in whichever mode is configured. */
-async function relay(id: string, action: 'start' | 'restart' | 'stop', env?: string) {
-  if (relayMode() === 'process') {
-    if (action === 'stop') return stopChild(id);
-    if (action === 'restart') stopChild(id);
-    if (!children.get(id)?.child) startChild(id, env ?? fs.readFileSync(path.join(relayDir(), `${id}.env`), 'utf8'));
-    return;
+async function groupGone(pgid: number, ms: number) {
+  for (const end = Date.now() + ms; Date.now() < end; ) {
+    if (!signalGroup(pgid, 0)) return true;
+    await new Promise((r) => setTimeout(r, 100));
   }
-  if (action === 'stop') return systemctl('disable', '--now', `${UNIT}@${id}.service`);
-  await systemctl(action, `${UNIT}@${id}.service`);
-  await systemctl('enable', `${UNIT}@${id}.service`);
+  return !signalGroup(pgid, 0);
 }
 
 /**
- * Makes the relays match the routers' modes: one per secondary that uses the gateway, none otherwise.
+ * Stops a relay and every connection it carries; resolves once all of its processes have exited (SIGKILL after
+ * a grace period) and throws if any survive, so callers never report sessions ended when they weren't.
+ */
+async function stopChild(id: string) {
+  const entry = children.get(id);
+  if (!entry) return;
+  entry.stopped = true;
+  children.delete(id);
+  const pgid = entry.child?.pid;
+  if (!pgid) return;
+  signalGroup(pgid, 'SIGTERM');
+  if (await groupGone(pgid, 3000)) return;
+  signalGroup(pgid, 'SIGKILL');
+  if (!(await groupGone(pgid, 2000))) throw new Error(`webtop relay ${id}: processes still running after SIGKILL`);
+}
+
+/** Starts, restarts or stops one relay. */
+async function relay(id: string, action: 'start' | 'restart' | 'stop', env?: string) {
+  if (relayMode() !== 'process') return;
+  if (action === 'stop') return stopChild(id);
+  if (action === 'restart') await stopChild(id);
+  if (!children.get(id)?.child) startChild(id, env ?? fs.readFileSync(path.join(relayDir(), `${id}.env`), 'utf8'));
+}
+
+/**
+ * Makes the relays match the routers' modes: one per router that uses the gateway, none otherwise.
  * Idempotent; called at start-up, by the health loop and when a mode, address or lab owner changes.
  */
 export async function syncRelays(routers: GatewayRouter[]) {
@@ -209,18 +235,40 @@ export async function syncRelays(routers: GatewayRouter[]) {
 }
 
 /**
- * Ends every open webtop session on a router (ownership changed, lab removed): restarting the relay drops its
- * connections.
+ * Ends every open webtop connection on a router (ownership changed, lab removed) by restarting its relay.
+ * Returns false when that couldn't be confirmed; the caller reports it.
  */
-export async function dropWebtopSessions(router: GatewayRouter) {
-  if (effectiveWebtopMode(router) === 'direct') return;
-  await relay(String(router.id), 'restart').catch((err) => console.error(`restarting webtop relay ${router.id} failed`, err));
+export async function dropWebtopSessions(router: GatewayRouter): Promise<boolean> {
+  if (effectiveWebtopMode(router) === 'direct') return true;
+  try {
+    await relay(String(router.id), 'restart');
+    return true;
+  } catch (err) {
+    console.error(`ending webtop sessions on router ${router.id} failed`, err);
+    return false;
+  }
+}
+
+// Relays lead their own process groups, so they don't go down with the portal by themselves.
+process.on('exit', () => {
+  for (const { child } of children.values()) {
+    try {
+      if (child?.pid) process.kill(-child.pid, 'SIGTERM');
+    } catch {
+      // already gone
+    }
+  }
+});
+
+/** Stops every relay (tests, shutdown). */
+export async function stopAllRelays() {
+  for (const id of [...children.keys()]) await stopChild(id).catch((err) => console.error(`stopping webtop relay ${id} failed`, err));
 }
 
 const FW_SPEC = '-i eth0 -p tcp -m multiport --dports 80,443,30000,30001 -m comment --comment holodeck-portal-webtop -j DROP';
 
 /**
- * Shell command for a secondary that opens or closes its webtop to the management network. Uses the raw table so
+ * Shell command for a router that opens or closes its webtop to the management network. Uses the raw table so
  * the rule applies before Kubernetes' NodePort translation. Removing it restores Holodeck's own behaviour.
  */
 export function firewallCommand(close: boolean): string {

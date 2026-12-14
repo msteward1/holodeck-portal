@@ -19,7 +19,7 @@ fs.mkdirSync(path.join(holoRoot, 'config'), { recursive: true });
 for (const site of ['a', 'b']) {
   fs.writeFileSync(path.join(holoRoot, 'config', `test-site-${site}.json`), JSON.stringify({ InstanceId: null, holorouterStatus: 'Configured', Target: { hostname: 'vc.example' } }));
 }
-// Holodeck's bill of materials, and the 9.1 files staged on the "primary".
+// Holodeck's bill of materials, and the 9.1 files staged on router 1.
 fs.mkdirSync(path.join(holoRoot, 'templates'));
 fs.writeFileSync(path.join(holoRoot, 'templates', 'bom.json'), JSON.stringify({
   '5.2.4': { esx: ['esx-8.iso'], 'cloud-builder': ['cb-5.2.4.ova'] },
@@ -56,7 +56,7 @@ run(
 );
 // The portal's copy of the Holodeck configuration (an upgraded install adopts the files it ran next to).
 adoptLocalConfigFiles(path.join(holoRoot, 'config'));
-// What the routers report: router 1 (the former primary, no capacity profile) holds the files laid out above.
+// What the routers report: router 1 (no capacity profile) holds the files laid out above.
 const bomText = fs.readFileSync(path.join(holoRoot, 'templates', 'bom.json'), 'utf8');
 const listing = (dir: string) => {
   const out: string[] = [];
@@ -116,7 +116,7 @@ test('the first lab gets slot 1, a per-lab DNS domain and the portal\'s config c
   assert.equal(spec.steps[0].params.NewDeployment, true);
 });
 
-test('the next lab goes to the secondary, with its profile placement and a config copy', () => {
+test('the next lab goes to router 2, with its profile placement and a config copy', () => {
   const lab = deployLab(user(), { configId: 1, name: 'two', instanceId: 'b2', options: { mode: 'VVF', version: '9.1.0.0' } });
   assert.equal(lab.slot, 2);
   assert.equal(lab.holorouter_id, 2);

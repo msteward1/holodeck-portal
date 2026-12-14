@@ -148,7 +148,7 @@ test('access follows the lab: transfer and removal end the former owner\'s acces
   assert.equal((await authorize(admin)).statusCode, 204);
 });
 
-test('relays: one env file per gateway secondary, removed again in direct mode', async () => {
+test('relays: one env file per gateway router, removed again in direct mode', async () => {
   const dir = path.join(process.env.HP_DATA_DIR!, 'webtop');
   await gw.syncRelays([getRouter(1)!, getRouter(2)!]);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['1.env', '2.env']);

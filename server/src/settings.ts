@@ -179,7 +179,7 @@ export const settingsSchema = z.object({
       /** Webtop login shown to lab owners (the same on every Holorouter). */
       webtopUsername: z.string().default('admin'),
       webtopPort: z.number().int().min(1).max(65535).default(30000),
-      /** Minutes between reachability checks of secondary Holorouters. */
+      /** Minutes between reachability checks of the Holorouters. */
       healthCheckMinutes: z.number().int().min(1).max(60).default(5),
     })
     .prefault({}),

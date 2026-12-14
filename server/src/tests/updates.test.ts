@@ -111,3 +111,11 @@ test('install requests go to the updater only for verified, newer releases and w
   assert.ok(view.manualSteps?.some((s) => s.includes('verify-release.sh')));
   assert.ok(!view.manualSteps?.some((s) => s.includes('docker load')), 'never an unverified load');
 });
+
+test('staged releases: only a plain x.y.z version maps to a folder, always inside the staging area', () => {
+  const root = path.resolve(u.updatesDir(), 'staged');
+  assert.equal(u.stagedDir('1.2.3'), path.join(root, '1.2.3'));
+  for (const bad of ['../1.2.3', '1.2.3/../../etc', '/etc', '1.2', '1.2.3.4', '..', '', '1.2.3\n', 'a.b.c']) {
+    assert.throws(() => u.stagedDir(bad), /Invalid version/, JSON.stringify(bad));
+  }
+});

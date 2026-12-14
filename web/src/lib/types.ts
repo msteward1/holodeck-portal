@@ -227,7 +227,7 @@ export interface Holorouter {
   mgmtIp: string | null;
   slot: number;
   network: SiteAllocation[];
-  /** Also the portal's own host (the former primary during the move to a portal appliance). */
+  /** Also the portal's own host (a portal container running on a Holorouter). */
   hostsPortal?: boolean;
   origin: 'primary' | 'imported' | 'deployed';
   status: HolorouterStatus;

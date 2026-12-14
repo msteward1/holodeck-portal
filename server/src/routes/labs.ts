@@ -149,6 +149,7 @@ export async function labRoutes(app: FastifyInstance) {
         idleExempt: z.boolean().optional(),
       })
       .parse(req.body);
+    let warning: string | undefined;
     if (body.idleExempt !== undefined) {
       requireAdmin(req);
       run('UPDATE labs SET idle_exempt = ?, idle_warned = 0 WHERE id = ?', body.idleExempt ? 1 : 0, lab.id);
@@ -167,14 +168,17 @@ export async function labRoutes(app: FastifyInstance) {
         }
       }
       run('UPDATE labs SET owner_id = ? WHERE id = ?', body.ownerId, lab.id);
-      // The former owner's open webtop session ends with the transfer (gateway routers).
-      const router = lab.holorouter_id ? getRouter(lab.holorouter_id) : undefined;
-      if (router) void dropWebtopSessions(router);
+      // The former owner's open webtop connections end with the transfer (gateway routers).
+      const router = body.ownerId !== lab.owner_id && lab.holorouter_id ? getRouter(lab.holorouter_id) : undefined;
+      if (router && !(await dropWebtopSessions(router))) {
+        audit(user.id, 'lab.webtop.revoke-failed', `lab:${lab.id}`, { router: router.name }, req.ip);
+        warning = `The lab was transferred, but open webtop connections on ${router.name} could not be confirmed closed. Check the portal log.`;
+      }
     }
     if (body.name !== undefined) run('UPDATE labs SET name = ? WHERE id = ?', body.name, lab.id);
     if (body.description !== undefined) run('UPDATE labs SET description = ? WHERE id = ?', body.description, lab.id);
     audit(user.id, 'lab.update', `lab:${lab.id}`, body, req.ip);
-    return { lab: labView(getLab(lab.id)!, { detail: true }) };
+    return { lab: labView(getLab(lab.id)!, { detail: true }), ...(warning ? { warning } : {}) };
   });
 
   app.post('/api/labs/:id/power', async (req) => {

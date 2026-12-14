@@ -87,7 +87,7 @@ export function parseListing(text: string, versions: string[]): Record<string, S
 
 
 /**
- * A secondary's staging, read over SSH and judged against that router's own bom.json (its Holodeck
+ * A router's staging, read over SSH and judged against that router's own bom.json (its Holodeck
  * version decides what its precheck accepts). Cached on the router row for placement decisions.
  */
 export async function refreshRouterStaging(router: RouterRow, ssh: (cmd: string) => Promise<string>): Promise<Staging> {

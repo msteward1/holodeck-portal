@@ -34,11 +34,38 @@ export function portalHostname(): string {
 // Reading certificates
 // ---------------------------------------------------------------------------
 
-const PEM_CERT = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g;
+/**
+ * The PEM blocks with one of the given labels, in order, each from its BEGIN line to the matching END line.
+ * A single forward scan (no backtracking regex), so its time stays linear in the input, whatever it contains.
+ */
+export function pemBlocks(text: string, labels: string[] = ['CERTIFICATE']): string[] {
+  const blocks: string[] = [];
+  const next = new Map(labels.map((l) => [l, -1]));
+  let pos = 0;
+  for (;;) {
+    let label = '';
+    let begin = -1;
+    for (const l of labels) {
+      let i = next.get(l)!;
+      if (i !== Infinity && i < pos) {
+        i = text.indexOf(`-----BEGIN ${l}-----`, pos);
+        if (i < 0) i = Infinity;
+        next.set(l, i);
+      }
+      if (i !== Infinity && (begin < 0 || i < begin)) [label, begin] = [l, i];
+    }
+    if (begin < 0) return blocks;
+    const endLine = `-----END ${label}-----`;
+    const end = text.indexOf(endLine, begin + label.length + 16);
+    if (end < 0) return blocks;
+    blocks.push(text.slice(begin, end + endLine.length));
+    pos = end + endLine.length;
+  }
+}
 
 /** Every certificate in a PEM bundle, in order. */
 export function splitPem(pem: string): X509Certificate[] {
-  const blocks = pem.match(PEM_CERT) ?? [];
+  const blocks = pemBlocks(pem);
   return blocks.map((b) => {
     try {
       return new X509Certificate(b);
@@ -306,7 +333,7 @@ async function readPfx(pfx: Buffer, passphrase: string) {
   try {
     const certPem = await run(['-nokeys']);
     const keyText = await run(['-nocerts', '-nodes']);
-    return { certPem, keyText: (keyText.match(/-----BEGIN (?:RSA |EC )?PRIVATE KEY-----[\s\S]+?-----END (?:RSA |EC )?PRIVATE KEY-----/) ?? [''])[0] };
+    return { certPem, keyText: pemBlocks(keyText, ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY'])[0] ?? '' };
   } catch {
     throw new HttpError(400, 'The PFX file could not be opened (wrong password, or not a PKCS#12 file).');
   } finally {

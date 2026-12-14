@@ -31,7 +31,14 @@ const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const MAX_IMAGE_BYTES = 4 * 1024 ** 3;
 
 export const updatesDir = () => path.join(config.dataDir, 'updates');
-const stagedDir = (v: string) => path.join(updatesDir(), 'staged', v);
+/** A staged release's folder. Only a plain x.y.z version is accepted, so the path can't leave the staging area. */
+export function stagedDir(v: string) {
+  if (!VERSION_RE.test(v)) throw new HttpError(400, `Invalid version "${v.slice(0, 40)}"`);
+  const root = path.resolve(updatesDir(), 'staged');
+  const dir = path.resolve(root, v);
+  if (path.dirname(dir) !== root) throw new HttpError(400, 'Invalid version');
+  return dir;
+}
 
 // ---------------------------------------------------------------------------
 // Versions, manifests, signatures
@@ -337,7 +344,7 @@ export function stagedManifest(version: string): Manifest | null {
 }
 
 function newestStaged(): Manifest | null {
-  const root = path.join(updatesDir(), 'staged');
+  const root = path.resolve(updatesDir(), 'staged');
   const versions = fs.existsSync(root) ? fs.readdirSync(root).filter((v) => VERSION_RE.test(v)) : [];
   return (
     versions

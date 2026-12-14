@@ -218,7 +218,7 @@ function deploySite(lab: LabRow): SiteAllocation {
 export function holodeckEnv(cfg: ConfigRow, lab?: Pick<LabRow, 'holorouter_id'>): Record<string, string> {
   const depot = decrypt<DepotSecret>(cfg.depot_secret, {});
   // The lab's hosts go where its router's capacity profile says (the router's trunk port groups must be the ones the
-  // nested hosts use). A router without a profile (the former primary) uses the configuration's own placement.
+  // nested hosts use). A router without a profile uses the configuration's own placement.
   const router = lab ? labRouter(lab) : undefined;
   const profile = router ? routerProfile(router) : undefined;
   const placement: Placement = profile
@@ -775,7 +775,15 @@ onJobComplete('lab-remove', (job, _result, ok) => {
   if (ok) {
     run("UPDATE labs SET status = 'removed', removed_at = ?, power_state = 'absent', credentials_enc = NULL WHERE id = ?", nowIso(), lab.id);
     const router = labRouter(lab);
-    if (router) void dropWebtopSessions(router);
+    if (router) {
+      void dropWebtopSessions(router).then((ended) => {
+        if (ended) return;
+        audit(null, 'lab.webtop.revoke-failed', `lab:${lab.id}`, { router: router.name }, undefined);
+        for (const a of all<{ id: number }>("SELECT id FROM users WHERE role = 'admin' AND enabled = 1")) {
+          notify(a.id, { labId: lab.id, level: 'warning', title: `Webtop connections on ${router.name} may still be open`, message: `${lab.name} was removed, but its open webtop connections could not be confirmed closed. Check the portal log.` });
+        }
+      });
+    }
     notify(lab.owner_id, { labId: lab.id, level: 'info', title: `${lab.name} was removed`, message: `Network slot ${lab.slot} is free again.` });
   } else {
     run("UPDATE labs SET status = 'failed', error = ? WHERE id = ?", `Removal failed: ${job.error ?? 'unknown error'}`, lab.id);

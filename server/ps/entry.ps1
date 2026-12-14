@@ -62,7 +62,8 @@ try {
     Write-Host ''
     Write-Host "Job failed: $($_.Exception.Message)" -ForegroundColor Red
     if ($_.InvocationInfo) { Write-Host $_.InvocationInfo.PositionMessage -ForegroundColor DarkGray }
-    $results['error'] = $_.Exception.Message
+    # PowerCLI and PowerShell 7 can put colour codes into messages; the result is shown as plain text.
+    $results['error'] = $_.Exception.Message -replace '\x1b\[[0-9;?]*[ -/]*[@-~]', ''
 } finally {
     HP-WriteResult $results
 }

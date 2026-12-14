@@ -157,3 +157,11 @@ test('a prompt is pending until it has been answered', () => {
   fs.writeFileSync(path.join(dir, 'answered'), '2');
   assert.equal(pendingPrompt(id), null);
 });
+
+test('job errors are stored as plain text: colour and other escape codes removed', async () => {
+  const { plainText } = await import('../holodeck/jobs.js');
+  const powercli = '\x1b[31;1mConnect-VIServer: \x1b[0m\x1b[31;1m2/1/2026 Could not connect using the requested protocol.\x1b[0m';
+  assert.equal(plainText(powercli), 'Connect-VIServer: 2/1/2026 Could not connect using the requested protocol.');
+  assert.equal(plainText('\x1b]0;title\x07done \x1b[?25lnow\x1b[?25h'), 'done now');
+  assert.equal(plainText('no codes [31m here'), 'no codes [31m here');
+});

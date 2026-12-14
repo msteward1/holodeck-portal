@@ -872,6 +872,7 @@ tail -f /var/lib/holodeck-portal-agent/jobs/&lt;id&gt;/output.log   # the job's 
 <tr><td>Router page: "Other routers present this same key"</td><td>The router still has the OVA's shipped key</td><td><span class="ui">Renew SSH host key</span></td></tr>
 <tr><td>A new router on a nested ESXi host boots but doesn't answer, or SSH stalls</td><td>The outer port groups drop its traffic, or the MTU is too small</td><td>See <a href="#profiles" data-goto="profiles">Standalone ESXi hosts</a>: MAC learning or promiscuous mode, forged transmits, MTU 9000</td></tr>
 <tr><td>Webtop gateway: "502 Bad Gateway"</td><td>The relay can't reach the router (SSH, router offline)</td><td>Check the router is online; the relay restarts by itself</td></tr>
+<tr><td>Transfer or removal warns that open webtop connections "could not be confirmed closed"</td><td>The portal couldn't stop every process of that router's relay (rare; see the portal log)</td><td>Restart the portal (on the appliance, restart the container), which ends all relays and their connections</td></tr>
 <tr><td>Webtop gateway: "403 Forbidden"</td><td>Not the owner of the router's lab, the router is on <em>Direct</em>, or no webtop password set</td><td>Check the lab owner and the router's <strong>Webtop access</strong></td></tr>
 <tr><td>DHCP answers from another lab's router</td><td>Shared untagged segment on the trunk</td><td>Separate trunk port groups per slot</td></tr>
 </tbody></table></div>

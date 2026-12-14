@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs one portal job on a secondary Holorouter over SSH. Holodeck configures the machine it runs on,
+# Runs one portal job on a Holorouter over SSH. Holodeck configures the machine it runs on,
 # so jobs for a router's lab must execute there.
 # Usage: run-remote-job.sh <job-dir> <router-address>
 #

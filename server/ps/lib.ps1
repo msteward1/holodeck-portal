@@ -617,8 +617,8 @@ function HP-RouterInspect {
 
 function HP-SyncConfig {
     <#
-      Runs ON a secondary Holorouter before a deployment: writes the portal's copy of a Holodeck
-      configuration (from the primary). Router-specific fields are kept from the router's own files:
+      Runs ON a Holorouter before every job: writes the portal's copy of a Holodeck
+      configuration (sent with the job). Router-specific fields are kept from the router's own files:
       instance binding, precheck flags and the placement the prechecks chose, and holorouterStatus, which
       reflects whether Holodeck has already configured this router's network (always for this router's own slot).
       The deployment flags in holodeck-sddc (isVVF, isManagementOnly, isProvisionOnly, ...) are router state too:
@@ -712,7 +712,7 @@ function HP-SyncConfig {
             }
         }
         $c | Add-Member -NotePropertyName holorouterStatus -NotePropertyValue $(if ($configured) { 'Configured' } else { 'NotConfigured' }) -Force
-        # The state and log files are per host: the primary's paths don't exist here. Keep this router's
+        # The state and log files are per host: paths in the portal's copy may not exist here. Keep this router's
         # own files, or start new ones named as Holodeck names them (New-HoloDeckState creates an empty
         # state file, which makes Holodeck run its prechecks from the start).
         $stamp = Get-Date -Format 'ddMMMyyyy_hh_mm'
@@ -1029,7 +1029,7 @@ function HP-TlsThumbprint {
 
 function HP-FetchOva {
     <#
-      Downloads the Holorouter OVA to the primary's cache (one file per URL, kept for later deploys) so that
+      Downloads the Holorouter OVA to the portal's cache (one file per URL, kept for later deploys) so that
       it can be checked before anything is deployed. TLS is verified against the system trust store, or the
       depot CA an administrator supplied. With an approved SHA-256 the file must match it (and then a depot
       certificate that can't be verified is tolerated, because the digest is what proves the file). The
@@ -1298,7 +1298,7 @@ function HP-ConfirmRouterHostKey {
 }
 
 function HP-DeleteRouterVM {
-    # Deletes a secondary Holorouter VM, found by name or (for imported routers) by its management IP.
+    # Deletes a Holorouter VM, found by name or (for imported routers) by its management IP.
     param([string]$VMName, [string]$IPAddress)
     HP-ConnectTarget
     $vms = if ($VMName) { @(Get-VM -Name $VMName -ErrorAction SilentlyContinue) }

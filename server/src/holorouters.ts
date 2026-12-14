@@ -25,6 +25,7 @@ import { HttpError, getConfig, type UserRow } from './labs.js';
 
 import { cachedStaging, hasVersion, refreshRouterStaging, stagingOf, type Staging, type VersionStaging } from './staging.js';
 import { effectiveWebtopMode, firewallCommand, gatewayPort, gatewayUrl, hostsPortal, syncRelays } from './webtop-gateway.js';
+import { pemBlocks } from './certificate.js';
 
 const execFileP = promisify(execFile);
 
@@ -100,7 +101,7 @@ export interface Inspection {
 
 const keyFile = () => path.join(config.sshDir, 'id_ed25519');
 
-/** The portal's SSH key for secondary Holorouters, created on first start. */
+/** The portal's SSH key for the Holorouters, created on first start. */
 export async function ensureSshKey() {
   fs.mkdirSync(config.sshDir, { recursive: true, mode: 0o700 });
   if (!fs.existsSync(keyFile())) {
@@ -214,7 +215,7 @@ async function fetchSigningCa(host: string, leaf: crypto.X509Certificate): Promi
   fs.writeFileSync(file, zip, { mode: 0o600 });
   try {
     const { stdout } = await execFileP('unzip', ['-p', file, 'certs/lin/*.0'], { timeout: 15_000, maxBuffer: 8 * 1024 * 1024 });
-    for (const pem of stdout.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? []) {
+    for (const pem of pemBlocks(stdout)) {
       try {
         const ca = new crypto.X509Certificate(pem);
         if (leaf.checkIssued(ca) && leaf.verify(ca.publicKey)) return ca.toString();
@@ -389,7 +390,7 @@ export function routerView(router: RouterRow) {
     },
     hostKey: router.host_key,
     hostKeyShared: sharesHostKey(router),
-    /** Also the portal's own host (e.g. the former primary during the move to a portal appliance). */
+    /** Also the portal's own host (a portal container running on a Holorouter). */
     hostsPortal: isPortalHost(router),
     lab: lab ? { id: lab.id, name: lab.name, instanceId: lab.instance_id, status: lab.status } : null,
     createdAt: router.created_at,
@@ -439,7 +440,7 @@ export function profileView(p: ProfileRow) {
 }
 
 // ---------------------------------------------------------------------------
-// Primary
+// Version baseline
 // ---------------------------------------------------------------------------
 
 /** The Holodeck version most routers run (ties: the newest), as a baseline for the version warning. */
@@ -721,7 +722,7 @@ export function fleetStaging(): { checkedAt: string; versions: (VersionStaging &
   return { checkedAt: new Date().toISOString(), versions };
 }
 
-/** True when this router is also the portal's own host (the former primary during the move to an appliance). */
+/** True when this router is also the portal's own host (a portal container running on a Holorouter). */
 export function isPortalHost(router: Pick<RouterRow, 'mgmt_ip' | 'address'>): boolean {
   return hostsPortal(router);
 }
@@ -971,7 +972,7 @@ export function sharesHostKey(router: RouterRow): boolean {
   return Boolean(router.host_key && shippedHostKeys().has(router.host_key.split(' ').pop()!));
 }
 
-/** Gives an onboarded secondary its own SSH host keys (routers onboarded before this existed share the OVA's). */
+/** Gives an onboarded router its own SSH host keys (routers onboarded before this existed share the OVA's). */
 export function renewHostKey(admin: UserRow, router: RouterRow, ip?: string) {
   if (!['ready', 'attention'].includes(router.status)) throw new HttpError(409, `The router is ${router.status}.`);
   const busy = get<{ type: string }>("SELECT type FROM jobs WHERE (holorouter_id = ? OR json_extract(params, '$.routerId') = ?) AND status IN ('queued','running','waiting_input') LIMIT 1", router.id, router.id);
@@ -1109,7 +1110,7 @@ onJobComplete('router-stage', (job, _result, ok) => {
   });
 });
 
-/** Deletes one version's staged files from a secondary to free disk space. */
+/** Deletes one version's staged files from a router to free disk space. */
 export async function unstageVersion(admin: UserRow, router: RouterRow, version: string, ip?: string) {
   if (!/^[0-9]+(\.[0-9]+)*$/.test(version)) throw new HttpError(400, 'Invalid version');
   if (stagingJobOn(router.id)) throw new HttpError(409, 'Files are being staged on this router.');
@@ -1194,7 +1195,7 @@ export function forgetFailedRouter(admin: UserRow, router: RouterRow, ip?: strin
 // Health
 // ---------------------------------------------------------------------------
 
-/** Cheap reachability check of secondary routers (no job): marks them offline / back online. */
+/** Cheap reachability check of the routers (no job): marks them offline / back online. */
 export async function healthCheck() {
   for (const router of listRouters()) {
     if (!['ready', 'attention', 'offline'].includes(router.status)) continue;
@@ -1301,7 +1302,7 @@ export async function tailRouterLog(router: RouterRow, name: string, bytes: numb
   }
 }
 
-/** A secondary's root password is never stored; this is only the webtop login shown to lab owners. */
+/** A router's root password is never stored; this is only the webtop login shown to lab owners. */
 export function webtopCredential() {
   const password = getSecret('webtop.password');
   return password ? { username: getSettings().holorouters.webtopUsername, password } : null;

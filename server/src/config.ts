@@ -27,14 +27,14 @@ export const config = {
   etcDir: env('HP_ETC_DIR', '/etc/holodeck-portal'),
   docsDir: env('HP_DOCS_DIR', path.join(appRoot, 'docs')),
   pwsh: env('HP_PWSH', '/usr/bin/pwsh'),
-  /** Portal SSH key and known_hosts for secondary Holorouters (defaults under the data dir). */
+  /** Portal SSH key and known_hosts for the Holorouters (defaults under the data dir). */
   sshDir: env('HP_SSH_DIR', ''),
   /** SSH connection-sharing sockets: temporary, kept out of the data folder (backups can't copy sockets). */
   sshControlDir: env('HP_SSH_CONTROL_DIR', ''),
   /** When false, jobs run as plain child processes instead of transient systemd units (dev/test only). */
   useSystemdRun: env('HP_SYSTEMD_RUN', '1') === '1',
-  /** Webtop gateway relays: systemd template units, child processes (containers), or off (tests). */
-  relayMode: env('HP_RELAY_MODE', env('HP_SYSTEMD_RUN', '1') === '1' ? 'systemd' : 'off') as 'systemd' | 'process' | 'off',
+  /** Webtop gateway relays: child processes of the portal, or off (tests). */
+  relayMode: (env('HP_RELAY_MODE', env('HP_SYSTEMD_RUN', '1') === '1' ? 'process' : 'off') === 'off' ? 'off' : 'process') as 'process' | 'off',
   sessionTtlHours: Number(env('HP_SESSION_TTL_HOURS', '12')),
   logLevel: env('HP_LOG_LEVEL', 'info'),
 };

@@ -303,11 +303,12 @@ function readIfExists(file: string): string | null {
 async function finish(job: JobRow, status: JobStatus, result: Record<string, unknown>, error: string | null, exitCode: number | null) {
   // Credentials in the result are stored (encrypted) by the completion handler, not in the jobs table.
   const { snapshot, ...publicResult } = result;
+  if (typeof publicResult.error === 'string') publicResult.error = plainText(publicResult.error);
   run(
     'UPDATE jobs SET status = ?, result = ?, error = ?, exit_code = ?, prompt = NULL, finished_at = ? WHERE id = ?',
     status,
     JSON.stringify({ ...publicResult, hasSnapshot: Boolean(snapshot) }),
-    error,
+    error === null ? null : plainText(error),
     exitCode,
     nowIso(),
     job.id,
@@ -411,6 +412,11 @@ export function readLog(id: string, offset: number, max = 256 * 1024): { text: s
   if (end === -1) return { text: '', next: start, size };
   const chunk = buf.subarray(0, end + 1).toString('utf8');
   return { text: cleanTerminal(chunk), next: start + end + 1, size };
+}
+
+/** Text with every terminal escape sequence removed, colours included: for messages stored or shown as plain text. */
+export function plainText(text: string): string {
+  return text.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_=>]/g, '');
 }
 
 export function cleanTerminal(text: string): string {
