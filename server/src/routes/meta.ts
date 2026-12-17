@@ -6,10 +6,10 @@ import { all, get, parseJson, run } from '../db.js';
 import { requireUser } from '../auth/session.js';
 import { getSecret, getSettings } from '../settings.js';
 import { poolOverview, slotCount } from '../network.js';
-import { MODES, VERSIONS, configSets, day2ActionsFor, deployFields } from '../holodeck/catalog.js';
+import { MODES, configSets, day2ActionsFor, deployFields } from '../holodeck/catalog.js';
 import { readHoloConfig } from '../holodeck/files.js';
 import { activeLabCount, effectiveCapacity, isEntitled, userQuota, type ConfigRow, type UserRow } from '../labs.js';
-import { listRouters, pickRouter, routerServesConfig, usableRouterCount } from '../holorouters.js';
+import { knownVersions, listRouters, pickRouter, routerServesConfig, usableRouterCount } from '../holorouters.js';
 import { powerCliStatus } from '../powercli.js';
 
 const NOTICE_IDS = ['webtop-gateway-default', 'powercli'] as const;
@@ -102,7 +102,7 @@ export async function metaRoutes(app: FastifyInstance) {
     const user = requireUser(req);
     const s = getSettings();
     return {
-      versions: VERSIONS,
+      versions: knownVersions(),
       modes: MODES,
       deployFields,
       day2Actions: day2ActionsFor(s.hosts),

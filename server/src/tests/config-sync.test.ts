@@ -26,9 +26,9 @@ const afterFirstDeploy = {
   target: { ...portalCopy.target, targetHostApiType: 'HostAgent', datacenter: 'ha-datacenter', 'datastore-a': 'DS1', 'networkPortGroup-a': 'TrunkA1' },
 };
 
-function sync(runtime: string, rerun: boolean, copy: object = portalCopy) {
+function sync(runtime: string, rerun: boolean, copy: object = portalCopy, extra = '') {
   const files = Buffer.from(JSON.stringify(copy)).toString('base64');
-  const script = `. '${lib.replace(/'/g, "''")}'; HP-SyncConfig -ConfigID cfg1 -Files @{ a = '${files}' }${rerun ? ' -NewDeployment' : ''} | Out-Null`;
+  const script = `. '${lib.replace(/'/g, "''")}'; HP-SyncConfig -ConfigID cfg1 -Files @{ a = '${files}' }${rerun ? ' -NewDeployment' : ''}${extra} | Out-Null`;
   execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, HP_HOLODECK_RUNTIME: runtime }, stdio: 'pipe' });
   return JSON.parse(fs.readFileSync(path.join(runtime, 'config', 'cfg1-site-a.json'), 'utf8'));
 }
@@ -125,4 +125,56 @@ test('other jobs keep the depot settings of the lab their router deployed', { sk
   const v = sync(runtimeWith(withInstaller(afterFirstDeploy, 'online', '')), false, stale)['holodeck-sddc']['Site-A']['vcf-installer'];
   assert.equal(v.depotType, 'online');
   assert.equal(v.offlineDepotDetails.hostname, '');
+});
+
+// Holodeck 9.1.1 writes port groups as objects; an empty one (the template's) names no port group.
+const pg = (name: string | null) => ({ PortGroupName: name, VirtualSwitch: name ? 'vSwitch1' : null, SwitchType: name ? 'VSS' : null, MoRef: name ? 'network-1' : null });
+
+test('9.1.1 port group objects: the router\'s chosen port group is kept, an empty one never hides the portal copy\'s', { skip: !hasPwsh && 'pwsh not installed' }, () => {
+  const copy911 = { ...portalCopy, target: { ...portalCopy.target, 'networkPortGroup-a': pg('TrunkA1'), 'networkPortGroup-b': pg(null), vmFolder: null } };
+  const router911 = { ...afterFirstDeploy, target: { ...afterFirstDeploy.target, 'networkPortGroup-a': pg('TrunkA2'), 'networkPortGroup-b': pg(null), vmFolder: 'Labs' } };
+  const kept = sync(runtimeWith(router911), false, copy911).target;
+  assert.equal(kept['networkPortGroup-a'].PortGroupName, 'TrunkA2');
+  assert.equal(kept['networkPortGroup-a'].VirtualSwitch, 'vSwitch1');
+  assert.equal(kept.vmFolder, 'Labs');
+  const emptyRouter = { ...router911, target: { ...router911.target, 'networkPortGroup-a': pg(null) } };
+  assert.equal(sync(runtimeWith(emptyRouter), false, copy911).target['networkPortGroup-a'].PortGroupName, 'TrunkA1');
+});
+
+test('standalone ESXi on 9.1.1: the target cluster is the host name, whatever the router held', { skip: !hasPwsh && 'pwsh not installed' }, () => {
+  const copy = { ...portalCopy, target: { ...portalCopy.target, cluster: null, targetHostApiType: 'HostAgent' } };
+  const router = { ...afterFirstDeploy, target: { ...afterFirstDeploy.target, cluster: null } };
+  assert.equal(sync(runtimeWith(router), true, copy, " -StandaloneCluster 'esx1.example.test'").target.cluster, 'esx1.example.test');
+  assert.equal(sync(runtimeWith(router), true, copy).target.cluster, null, 'unchanged without the parameter');
+  const own = { ...router, target: { ...router.target, cluster: 'C2' } };
+  assert.equal(sync(runtimeWith(own), true, copy, " -StandaloneCluster 'esx1.example.test'").target.cluster, 'esx1.example.test');
+  assert.equal(sync(runtimeWith(own), false, copy).target.cluster, 'C2', 'without the parameter the router keeps its value');
+});
+
+test('the VCF version the precheck recorded on the router survives the sync; a resume sets the lab\'s', { skip: !hasPwsh && 'pwsh not installed' }, () => {
+  // The portal's copy has Holodeck's template default; the router's file has what the precheck wrote from -Version.
+  const sddc = (v: string) => ({ 'Site-A': { version: v, isVVF: false }, 'Site-B': { version: v, isVVF: false } });
+  const copy = { ...portalCopy, 'holodeck-sddc': sddc('9.0.0.0') };
+  const routerFile = { ...afterFirstDeploy, 'holodeck-sddc': sddc('9.1.1.0') };
+  assert.equal(sync(runtimeWith(routerFile), false, copy)['holodeck-sddc']['Site-A'].version, '9.1.1.0', 'other jobs keep it');
+  // A new deployment reruns the precheck, which records the new lab's version.
+  assert.equal(sync(runtimeWith(routerFile), true, copy)['holodeck-sddc']['Site-A'].version, '9.0.0.0');
+  // A resume after the version was lost (an earlier sync wrote the template default) gets the lab's version back.
+  const lost = { ...afterFirstDeploy, 'holodeck-sddc': sddc('9.0.0.0') };
+  const resumed = sync(runtimeWith(lost), false, copy, ' -Resume -DeployVersion 9.1.1.0 -DeploySite a')['holodeck-sddc'];
+  assert.equal(resumed['Site-A'].version, '9.1.1.0');
+  assert.equal(resumed['Site-B'].version, '9.0.0.0', 'only the deploy site');
+});
+
+test('a resume keeps everything Holodeck wrote into the router\'s deployment sections (host thumbprints)', { skip: !hasPwsh && 'pwsh not installed' }, () => {
+  const spec = (thumb: string) => ({ version: '9.1.1.0', isVVF: true, 'vvf-9-1': { hostSpecs: [{ hostname: 'esx-01a.example.test', sslThumbprint: thumb }] } });
+  const copy = { ...portalCopy, 'holodeck-sddc': { 'Site-A': { ...spec(''), version: '9.0.0.0', isVVF: false } } };
+  const routerFile = { ...afterFirstDeploy, 'holodeck-sddc': { 'Site-A': spec('AA:BB') } };
+  const resumed = sync(runtimeWith(routerFile), false, copy, ' -Resume -DeployVersion 9.1.1.0 -DeploySite a')['holodeck-sddc']['Site-A'];
+  assert.equal(resumed['vvf-9-1'].hostSpecs[0].sslThumbprint, 'AA:BB');
+  assert.equal(resumed.isVVF, true);
+  assert.equal(resumed.version, '9.1.1.0');
+  // Other jobs (configuration editor) still take the portal's copy apart from the router-state fields.
+  const other = sync(runtimeWith(routerFile), false, copy)['holodeck-sddc']['Site-A'];
+  assert.equal(other['vvf-9-1'].hostSpecs[0].sslThumbprint, '');
 });

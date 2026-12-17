@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AlertTriangle, ClipboardCheck, Link2, Plus, Server, Trash2 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { useAction, useApp } from '../../lib/app-context';
-import { useApi } from '../../lib/hooks';
+import { useApi, useLocalStorage } from '../../lib/hooks';
 import type { ConfigSetDef, DeployMode, Job, User } from '../../lib/types';
 import { FieldForm, fieldDefaults } from '../../components/FieldForm';
 import { JobConsole } from '../../components/JobConsole';
@@ -43,22 +43,52 @@ interface ConfigDetailData {
   /** Instances bound to this config on a router that aren't portal labs. */
   unmanaged?: { routerId: number; router: string; instanceId: string }[];
   targetType?: 'vcenter' | 'esxi' | null;
+  /** The Holodeck version that created this configuration; only routers running that release deploy it. */
+  holodeckVersion?: string | null;
+  /** VCF versions that Holodeck release can deploy. */
+  versions?: string[];
   activeLabs: number;
+  pastLabs?: number;
+}
+
+function hiddenLabsNote(n: number) {
+  return n === 1 ? 'A hidden disabled configuration still has active labs' : `${n} hidden disabled configurations still have active labs`;
 }
 
 export function Configs() {
-  const { data, reload } = useApi<{ configs: ConfigDetailData[]; unregistered: HoloSummary[] }>('/api/admin/configs');
+  const { data, reload } = useApi<{ configs: ConfigDetailData[]; unregistered: HoloSummary[]; holodeckVersions: string[] }>('/api/admin/configs');
   const [creating, setCreating] = useState(false);
   const [registering, setRegistering] = useState<HoloSummary | null>(null);
+  const [showDisabled, setShowDisabled] = useLocalStorage('hp.configs.showDisabled', false);
+  const disabled = data?.configs.filter((c) => !c.enabled) ?? [];
+  const hiddenWithLabs = showDisabled ? 0 : disabled.filter((c) => c.activeLabs > 0).length;
+  const shown = data ? data.configs.filter((c) => showDisabled || c.enabled) : [];
   return (
     <div>
       <PageHeader
         title="Configurations"
         subtitle="Holodeck configurations users can deploy from. Each wraps a Holodeck config (target vCenter/host, placement and depot)."
         actions={
-          <button className="btn-primary" onClick={() => setCreating(true)}>
-            <Plus className="size-4" /> New configuration
-          </button>
+          <div className="flex items-center gap-4">
+            {disabled.length > 0 && (
+              <div className="flex items-center gap-1.5">
+                <Toggle checked={showDisabled} onChange={setShowDisabled} label={`Show disabled (${disabled.length})`} />
+                {hiddenWithLabs > 0 && (
+                  <span
+                    role="img"
+                    aria-label={hiddenLabsNote(hiddenWithLabs)}
+                    title={hiddenLabsNote(hiddenWithLabs)}
+                    className="flex size-5 items-center justify-center rounded-full bg-amber-500/20 text-xs font-bold text-amber-300"
+                  >
+                    !
+                  </span>
+                )}
+              </div>
+            )}
+            <button className="btn-primary" onClick={() => setCreating(true)}>
+              <Plus className="size-4" /> New configuration
+            </button>
+          </div>
         }
       />
       {!data ? (
@@ -69,9 +99,15 @@ export function Configs() {
             <EmptyState icon={<Server className="size-6" />} title="No configurations published">
               Register an existing Holodeck configuration below, or create a new one.
             </EmptyState>
+          ) : shown.length === 0 ? (
+            <EmptyState icon={<Server className="size-6" />} title="All configurations are disabled">
+              <button type="button" className="text-accent hover:underline" onClick={() => setShowDisabled(true)}>
+                Show disabled configurations
+              </button>
+            </EmptyState>
           ) : (
             <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-              {data.configs.map((c) => (
+              {shown.map((c) => (
                 <Link key={c.id} to={`/admin/configs/${c.id}`} className="panel block p-5 transition hover:border-ink-500">
                   <div className="flex items-start justify-between">
                     <div>
@@ -80,6 +116,7 @@ export function Configs() {
                     </div>
                     <div className="flex flex-wrap justify-end gap-1.5">
                       <TargetBadge type={c.targetType} />
+                      <HoloDeckBadge version={c.holodeckVersion} />
                       <span className={`rounded-md px-2 py-0.5 text-xs ${c.enabled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-ink-700 text-slate-400'}`}>
                         {c.enabled ? 'Published' : 'Disabled'}
                       </span>
@@ -140,7 +177,7 @@ export function Configs() {
           )}
         </div>
       )}
-      {creating && <NewConfigModal onClose={() => setCreating(false)} onDone={reload} />}
+      {creating && <NewConfigModal onClose={() => setCreating(false)} onDone={reload} holodeckVersions={data?.holodeckVersions ?? []} />}
       {registering && <RegisterModal holo={registering} onClose={() => setRegistering(null)} onDone={reload} />}
     </div>
   );
@@ -183,9 +220,9 @@ function RegisterModal({ holo, onClose, onDone }: { holo: HoloSummary; onClose: 
   );
 }
 
-function NewConfigModal({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+function NewConfigModal({ onClose, onDone, holodeckVersions }: { onClose: () => void; onDone: () => void; holodeckVersions: string[] }) {
   const run = useAction();
-  const [f, setF] = useState({ name: '', description: '', targetHost: '', username: 'administrator@vsphere.local', password: '' });
+  const [f, setF] = useState({ name: '', description: '', targetHost: '', username: 'administrator@vsphere.local', password: '', holodeckVersion: holodeckVersions[0] ?? '' });
   const [job, setJob] = useState<string | null>(null);
   return (
     <Modal
@@ -199,7 +236,7 @@ function NewConfigModal({ onClose, onDone }: { onClose: () => void; onDone: () =
             className="btn-primary"
             disabled={!f.name || !f.targetHost || !f.username || !f.password}
             onClick={async () => {
-              const r = await run(() => api.post<{ job: Job }>('/api/admin/configs/new', f));
+              const r = await run(() => api.post<{ job: Job }>('/api/admin/configs/new', { ...f, holodeckVersion: f.holodeckVersion || undefined }));
               if (r) setJob(r.job.id);
             }}
           >
@@ -219,6 +256,24 @@ function NewConfigModal({ onClose, onDone }: { onClose: () => void; onDone: () =
           <Field label="Description">
             <input className="input" value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
           </Field>
+          {holodeckVersions.length === 1 && (
+            <p className="text-sm text-slate-400">
+              Holodeck {holodeckVersions[0]}: the version every available Holorouter runs. A configuration keeps its Holodeck version; to create one for
+              another version, first add a Holorouter running it.
+            </p>
+          )}
+          {holodeckVersions.length > 1 && (
+            <Field
+              label="Holodeck version"
+              help="Created on a Holorouter running this Holodeck. Only routers with the same Holodeck release deploy the configuration."
+            >
+              <select className="input" value={f.holodeckVersion} onChange={(e) => setF({ ...f, holodeckVersion: e.target.value })}>
+                {holodeckVersions.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </Field>
+          )}
           <Field label="Target host *" help="vCenter or ESX host FQDN/IP (-TargetHost)">
             <input className="input" value={f.targetHost} onChange={(e) => setF({ ...f, targetHost: e.target.value })} />
           </Field>
@@ -233,6 +288,16 @@ function NewConfigModal({ onClose, onDone }: { onClose: () => void; onDone: () =
         </div>
       )}
     </Modal>
+  );
+}
+
+/** The Holodeck release a configuration belongs to. */
+function HoloDeckBadge({ version }: { version?: string | null }) {
+  if (!version) return null;
+  return (
+    <span className="rounded-md bg-ink-700 px-2 py-0.5 text-xs text-slate-300" title="Created with this Holodeck; deployed only by routers running the same release">
+      Holodeck {version.split('.').slice(0, 3).join('.')}
+    </span>
   );
 }
 
@@ -265,6 +330,7 @@ export function ConfigDetail() {
           <span className="flex items-center gap-2">
             <span className="font-mono">Holodeck config {c.configId}</span>
             <TargetBadge type={c.targetType} />
+            <HoloDeckBadge version={c.holodeckVersion} />
           </span>
         }
       />
@@ -335,6 +401,7 @@ function SummaryTable({ s }: { s: HoloSummary }) {
 function GeneralTab({ c, onSaved }: { c: ConfigDetailData; onSaved: () => void }) {
   const run = useAction();
   const navigate = useNavigate();
+  const { toast } = useApp();
   const [name, setName] = useState(c.name);
   const [description, setDescription] = useState(c.description);
   const [enabled, setEnabled] = useState(c.enabled);
@@ -366,10 +433,20 @@ function GeneralTab({ c, onSaved }: { c: ConfigDetailData; onSaved: () => void }
         open={del}
         onClose={() => setDel(false)}
         danger
-        title="Unregister configuration?"
-        confirmLabel="Unregister"
-        message="The Holodeck config files are left untouched. Configurations with lab history are disabled instead of deleted."
-        onConfirm={() => run(() => api.del(`/api/admin/configs/${c.id}`), 'Done').then(() => navigate('/admin/configs'))}
+        title={c.pastLabs ? 'Disable configuration?' : 'Unregister configuration?'}
+        confirmLabel={c.pastLabs ? 'Disable' : 'Unregister'}
+        message={
+          c.pastLabs
+            ? `${c.pastLabs} past lab${c.pastLabs === 1 ? '' : 's'} refer${c.pastLabs === 1 ? 's' : ''} to this configuration, so it can't be removed: it is disabled (hidden from users) and kept for their history. To start over, create a new configuration and leave this one disabled.`
+            : 'The configuration is removed from the portal. The Holodeck config files on the routers are left untouched.'
+        }
+        onConfirm={() =>
+          run(() => api.del<{ disabled?: boolean }>(`/api/admin/configs/${c.id}`)).then((r) => {
+            if (!r) return;
+            toast(r.disabled ? `${c.name} disabled; kept for its lab history` : `${c.name} unregistered`);
+            navigate('/admin/configs');
+          })
+        }
       />
     </div>
   );
@@ -420,7 +497,7 @@ function DefaultsTab({ c, onSaved }: { c: ConfigDetailData; onSaved: () => void 
   const { meta } = useApp();
   const run = useAction();
   const [mode, setMode] = useState<DeployMode>((c.defaults.mode as DeployMode) ?? 'VVF');
-  const [version, setVersion] = useState((c.defaults.version as string) ?? c.holodeck.a.version ?? '9.1.0.0');
+  const [version, setVersion] = useState((c.defaults.version as string) ?? c.holodeck.a.version ?? c.versions?.at(-1) ?? '9.1.0.0');
   const [values, setValues] = useState<Record<string, unknown>>(() => ({ ...fieldDefaults(meta?.deployFields ?? []), ...c.defaults }));
   const fields = useMemo(
     () => (meta?.deployFields ?? []).filter((f) => (!f.modes || f.modes.includes(mode)) && (!f.v9Only || version.startsWith('9.'))),
@@ -439,7 +516,7 @@ function DefaultsTab({ c, onSaved }: { c: ConfigDetailData; onSaved: () => void 
         </Field>
         <Field label="Version">
           <select className="input" value={version} onChange={(e) => setVersion(e.target.value)}>
-            {meta?.versions.map((v) => <option key={v}>{v}</option>)}
+            {(c.versions ?? meta?.versions ?? []).map((v) => <option key={v}>{v}</option>)}
           </select>
         </Field>
       </div>
@@ -623,7 +700,7 @@ function MaintenanceTab({ c, onDone }: { c: ConfigDetailData; onDone: () => void
   const { meta } = useApp();
   const run = useAction();
   const [job, setJob] = useState<string | null>(null);
-  const [pre, setPre] = useState({ version: c.holodeck.a.version ?? '9.1.0.0', vvf: false, vSANMode: c.holodeck.a.vSANMode ?? 'OSA', deployVcfAutomation: false });
+  const [pre, setPre] = useState({ version: c.holodeck.a.version ?? c.versions?.at(-1) ?? '9.1.0.0', vvf: false, vSANMode: c.holodeck.a.vSANMode ?? 'OSA', deployVcfAutomation: false });
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [target, setTarget] = useState<{ routerId: number; router: string; instanceId: string } | null>(null);
   const bound = target?.instanceId ?? null;
@@ -639,7 +716,7 @@ function MaintenanceTab({ c, onDone }: { c: ConfigDetailData; onDone: () => void
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Version">
               <select className="input" value={pre.version} onChange={(e) => setPre({ ...pre, version: e.target.value })}>
-                {meta?.versions.map((v) => <option key={v}>{v}</option>)}
+                {(c.versions ?? meta?.versions ?? []).map((v) => <option key={v}>{v}</option>)}
               </select>
             </Field>
             <Field label="vSAN mode">

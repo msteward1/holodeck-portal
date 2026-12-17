@@ -47,6 +47,7 @@ function currentActivity(lab: Lab): { text: string; tone: string } {
     if (lab.activeJob.status === 'queued') return { text: `${what} — queued`, tone: 'text-slate-300' };
     return { text: `${what} — running…`, tone: 'text-sky-300' };
   }
+  if (lab.status === 'failed' && lab.resumeRisk) return { text: 'Failed building the ESX hosts: remove and deploy again', tone: 'text-red-300' };
   if (lab.status === 'failed') return { text: lab.error ?? 'Failed', tone: 'text-red-300' };
   if (lab.lease.expired) return { text: 'Lease expired — powered off', tone: 'text-red-300' };
   if (lab.status === 'ready') return { text: 'Idle', tone: 'text-slate-400' };
@@ -62,6 +63,7 @@ export function LabCard({ lab, onChanged, showOwner }: { lab: Lab; onChanged: ()
   const [creds, setCreds] = useState(false);
   const [lease, setLease] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmRetry, setConfirmRetry] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
@@ -123,7 +125,11 @@ export function LabCard({ lab, onChanged, showOwner }: { lab: Lab; onChanged: ()
                   <MenuItem icon={<RefreshCw />} label="Refresh status" onClick={() => run(() => api.post(`/api/labs/${lab.id}/refresh`), 'Refresh started').then(onChanged)} />
                 )}
                 {lab.status === 'failed' && !busy && (
-                  <MenuItem icon={<RotateCcw />} label="Retry deployment" onClick={() => run(() => api.post(`/api/labs/${lab.id}/retry`), 'Retry started').then(onChanged)} />
+                  <MenuItem
+                    icon={<RotateCcw />}
+                    label="Retry deployment"
+                    onClick={() => (lab.resumeRisk ? setConfirmRetry(true) : run(() => api.post(`/api/labs/${lab.id}/retry`), 'Retry started').then(onChanged))}
+                  />
                 )}
                 {!['removing', 'removed'].includes(lab.status) && !busy && (
                   <MenuItem icon={<Trash2 />} label="Remove lab" danger onClick={() => setConfirmRemove(true)} />
@@ -201,6 +207,20 @@ export function LabCard({ lab, onChanged, showOwner }: { lab: Lab; onChanged: ()
 
       <CredentialsModal lab={lab} open={creds} onClose={() => setCreds(false)} />
       <LeaseModal lab={lab} open={lease} onClose={() => setLease(false)} onChanged={onChanged} />
+      <ConfirmDialog
+        open={confirmRetry}
+        onClose={() => setConfirmRetry(false)}
+        danger
+        title="Resume this deployment anyway?"
+        confirmLabel="Resume anyway"
+        message={
+          <>
+            {lab.resumeRisk?.message} If you resume, check the target vCenter afterwards for nested ESX VMs of instance{' '}
+            <code>{lab.instanceId}</code> left over from the failed attempt.
+          </>
+        }
+        onConfirm={() => run(() => api.post(`/api/labs/${lab.id}/retry`, { confirmRisk: true }), 'Retry started').then(onChanged)}
+      />
       <ConfirmDialog
         open={confirmRemove}
         onClose={() => setConfirmRemove(false)}

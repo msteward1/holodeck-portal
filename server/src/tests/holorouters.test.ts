@@ -233,6 +233,37 @@ test('router deployment needs an authenticated OVA and an approved vCenter, and 
   run('UPDATE capacity_profiles SET vcenter_thumbprint = NULL WHERE id = 1');
 });
 
+test('router deployment refuses an OVA of another Holodeck release and passes the release to the job', async () => {
+  const { deployRouter, ovaHolodeckLine } = await import('../holorouters.js');
+  assert.equal(ovaHolodeckLine('http://depot.example.com/holorouter/holorouter-9.1.1.0868.ova'), '9.1.1');
+  assert.equal(ovaHolodeckLine('https://depot.example.com/hr.ova?x=1'), null);
+  const input = {
+    profileId: 1, vmName: 'hr8', hostname: 'hr8', ip: '192.0.2.98', prefix: 24, gateway: '192.0.2.1',
+    dnsServer: '192.0.2.1', dnsDomain: 'example.com', ntpServer: '192.0.2.1', password: FAKE_PW, gitops: false,
+  };
+  const cfgId = get<{ config_id: number }>('SELECT config_id FROM capacity_profiles WHERE id = 1')!.config_id;
+  const before = get<{ holodeck_version: string | null }>('SELECT holodeck_version FROM configs WHERE id = ?', cfgId)!.holodeck_version;
+  run("UPDATE configs SET holodeck_version = '9.1.0.20' WHERE id = ?", cfgId);
+  run('UPDATE capacity_profiles SET vcenter_thumbprint = ? WHERE id = 1', JSON.stringify({ sha256: 'AA:BB', sha1: 'CC:DD', subject: 'vc', notAfter: '2030-01-01' }));
+  try {
+    // The OVA's file name names 9.1.1: refused before a router or job exists.
+    updateSettings('holorouters', { ovaUrl: 'http://depot.example.com/holorouter-9.1.1.0868.ova', ovaSha256: 'd'.repeat(64), requireOvaDigest: false });
+    assert.throws(() => deployRouter(admin(), input), (e: Error & { status?: number }) => e.status === 409 && /Holodeck 9\.1\.1 Holorouter.*created with Holodeck 9\.1\.0/.test(e.message));
+    assert.equal(get<{ n: number }>("SELECT COUNT(*) AS n FROM holorouters WHERE name = 'hr8'")!.n, 0);
+    // Matching (or unnamed) release: deployed, and the job checks the OVA itself against the configuration's release.
+    updateSettings('holorouters', { ovaUrl: 'http://depot.example.com/holorouter-9.1.0.0912.ova', ovaSha256: 'd'.repeat(64) });
+    const { job } = deployRouter(admin(), input);
+    const spec = JSON.parse(fs.readFileSync(path.join(process.env.HP_DATA_DIR!, 'jobs', job.id, 'job.json'), 'utf8'));
+    assert.equal(spec.steps.find((s: { command: string }) => s.command === 'HP-DeployRouter').params.ConfigHolodeckLine, '9.1.0');
+  } finally {
+    // Free the network slot the deployment took for the tests that follow.
+    run("DELETE FROM jobs WHERE holorouter_id IN (SELECT id FROM holorouters WHERE name = 'hr8') OR json_extract(params, '$.routerId') IN (SELECT id FROM holorouters WHERE name = 'hr8')");
+    run("DELETE FROM holorouters WHERE name = 'hr8'");
+    run('UPDATE configs SET holodeck_version = ? WHERE id = ?', before, cfgId);
+    run('UPDATE capacity_profiles SET vcenter_thumbprint = NULL WHERE id = 1');
+  }
+});
+
 test('imports renew the shipped SSH host key; shared keys are flagged and can be renewed', async () => {
   const { importRouter, renewHostKey, sharesHostKey, routerView } = await import('../holorouters.js');
   const { router, job } = importRouter(admin(), { address: '192.0.2.77', password: FAKE_PW, profileId: 1, hostKeyFingerprint: 'SHA256:' + 'A'.repeat(43) });

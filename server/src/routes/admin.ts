@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { gatewayInstalled } from '../webtop-gateway.js';
-import { applyAllWebtopModes, getInventory, getRouter, knownManagementNetworks, listRouters, workbenchRouter } from '../holorouters.js';
+import { applyAllWebtopModes, commonHoloDeckVersion, getInventory, getRouter, knownManagementNetworks, knownVersions, listRouters, routerHoloDeckVersions, workbenchRouter } from '../holorouters.js';
 import { putConfigFile } from '../holodeck/configstore.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -10,7 +10,7 @@ import { audit } from '../audit.js';
 import { requireAdmin } from '../auth/session.js';
 import { getSecret, getSettings, setSecret, settingsSchema, updateSettings, type SettingsSection } from '../settings.js';
 import { describeSlot, poolGroups, poolOverview, slotCount, validatePool } from '../network.js';
-import { VERSIONS, buildConfigSetParams, configSets, deployOptionsSchema } from '../holodeck/catalog.js';
+import { buildConfigSetParams, configSets, deployOptionsSchema, versionSchema } from '../holodeck/catalog.js';
 import { createJob, jobView, onJobComplete } from '../holodeck/jobs.js';
 import { listHoloConfigIds, readHoloConfig } from '../holodeck/files.js';
 import { HttpError, activeLabCount, getConfig, holodeckEnv, syncSteps, type ConfigRow, type DepotSecret, type UserRow } from '../labs.js';
@@ -67,6 +67,11 @@ function configDetail(cfg: ConfigRow) {
     targetType: configTargetType(cfg),
     unmanaged: unmanagedInstances(cfg),
     activeLabs: get<{ n: number }>("SELECT COUNT(*) AS n FROM labs WHERE config_id = ? AND status <> 'removed'", cfg.id)?.n ?? 0,
+    /** Removed labs that still refer to it: unregistering then disables it instead, to keep their history. */
+    pastLabs: get<{ n: number }>("SELECT COUNT(*) AS n FROM labs WHERE config_id = ? AND status = 'removed'", cfg.id)?.n ?? 0,
+    holodeckVersion: cfg.holodeck_version,
+    /** VCF versions this configuration's Holodeck release can deploy (from those routers' bom.json). */
+    versions: knownVersions(cfg.holodeck_version),
     createdAt: cfg.created_at,
     updatedAt: cfg.updated_at,
   };
@@ -83,8 +88,19 @@ function configTargetType(cfg: ConfigRow): 'vcenter' | 'esxi' | null {
  * Holodeck configuration work runs on a workbench router (the portal has no Holodeck): the portal's copy is pushed
  * there first, and what Holodeck wrote is read back into the portal's copy afterwards.
  */
-function configJob(admin: UserRow, cfg: ConfigRow, type: string, steps: Parameters<typeof createJob>[0]['steps'], display: Record<string, unknown>, extra: Partial<Parameters<typeof createJob>[0]> = {}) {
-  const router = workbenchRouter();
+function configJob(
+  admin: UserRow,
+  cfg: ConfigRow,
+  type: string,
+  steps: Parameters<typeof createJob>[0]['steps'],
+  display: Record<string, unknown>,
+  extra: Partial<Parameters<typeof createJob>[0]> & { holodeckEnv?: boolean } = {},
+) {
+  // The configuration's own Holodeck release reads and writes its files.
+  const router = workbenchRouter(cfg.holodeck_version);
+  const { holodeckEnv: withEnv, ...rest } = extra;
+  // Placement for Holodeck's prompts follows the router it runs on (its capacity profile), as for labs.
+  const env = withEnv ? { ...holodeckEnv(cfg, { holorouter_id: router.id }), ...rest.env } : rest.env;
   return createJob({
     type,
     configId: cfg.id,
@@ -97,7 +113,8 @@ function configJob(admin: UserRow, cfg: ConfigRow, type: string, steps: Paramete
       { title: `Read back Holodeck config ${cfg.config_id}`, command: 'HP-ExportConfig', params: { ConfigID: cfg.config_id }, capture: 'exported' },
     ],
     display: { config: cfg.name, router: router.name, ...display },
-    ...extra,
+    ...rest,
+    env,
   });
 }
 
@@ -122,12 +139,15 @@ onJobComplete('config-new', (job, result, ok) => {
   const created = (result.created as { configIds?: string[]; files?: Record<string, Record<string, string>> } | undefined) ?? {};
   for (const id of created.configIds ?? []) storeExported(created.files?.[id], id);
   const display = parseJson<{ name?: string; description?: string }>(job.params, {});
+  // The Holodeck that created the files decides their format.
+  const version = job.holorouter_id ? (getRouter(job.holorouter_id)?.holodeck_version ?? null) : null;
   for (const id of created.configIds ?? []) {
     run(
-      'INSERT INTO configs (config_id, name, description) VALUES (?, ?, ?) ON CONFLICT(config_id) DO NOTHING',
+      'INSERT INTO configs (config_id, name, description, holodeck_version) VALUES (?, ?, ?, ?) ON CONFLICT(config_id) DO NOTHING',
       id,
       display.name || id,
       display.description ?? '',
+      version,
     );
   }
 });
@@ -257,6 +277,7 @@ export async function adminRoutes(app: FastifyInstance) {
     const registered = new Set(rows.map((r) => r.config_id));
     return {
       configs: rows.map(configDetail),
+      holodeckVersions: routerHoloDeckVersions(),
       unregistered: listHoloConfigIds()
         .filter((id) => !registered.has(id))
         .map((id) => readHoloConfig(id, 'a')),
@@ -273,7 +294,8 @@ export async function adminRoutes(app: FastifyInstance) {
     const body = z.object({ configId: z.string().regex(/^[a-z0-9]+$/i), name: z.string().trim().min(1).max(60), description: z.string().max(500).default('') }).parse(req.body);
     if (!readHoloConfig(body.configId, 'a').exists) throw new HttpError(404, `Holodeck config '${body.configId}' not found`);
     if (get('SELECT 1 FROM configs WHERE config_id = ?', body.configId)) throw new HttpError(409, 'Already registered');
-    const res = run('INSERT INTO configs (config_id, name, description) VALUES (?, ?, ?)', body.configId, body.name, body.description);
+    // Files adopted from an earlier installation: assume the release most routers run (shown, so it can be checked).
+    const res = run('INSERT INTO configs (config_id, name, description, holodeck_version) VALUES (?, ?, ?, ?)', body.configId, body.name, body.description, commonHoloDeckVersion());
     audit(admin.id, 'config.register', `config:${res.lastInsertRowid}`, body, req.ip);
     reply.code(201);
     return { config: configDetail(getConfig(Number(res.lastInsertRowid))!) };
@@ -288,9 +310,11 @@ export async function adminRoutes(app: FastifyInstance) {
         targetHost: z.string().trim().min(1),
         username: z.string().trim().min(1),
         password: z.string().min(1),
+        /** Which Holodeck release creates (and so owns) the configuration; default: the newest the routers run. */
+        holodeckVersion: z.string().regex(/^\d+(\.\d+){1,3}$/).optional(),
       })
       .parse(req.body);
-    const router = workbenchRouter();
+    const router = workbenchRouter(body.holodeckVersion ?? routerHoloDeckVersions()[0]);
     const job = createJob({
       type: 'config-new',
       userId: admin.id,
@@ -304,7 +328,7 @@ export async function adminRoutes(app: FastifyInstance) {
           capture: 'created',
         },
       ],
-      display: { name: body.name, description: body.description, targetHost: body.targetHost, router: router.name },
+      display: { name: body.name, description: body.description, targetHost: body.targetHost, router: router.name, holodeckVersion: router.holodeck_version },
     });
     audit(admin.id, 'config.create', null, { name: body.name, targetHost: body.targetHost }, req.ip);
     return { job: jobView(job) };
@@ -384,11 +408,18 @@ export async function adminRoutes(app: FastifyInstance) {
       throw new HttpError(400, (err as Error).message);
     }
     const def = configSets.find((s) => s.id === body.set)!;
+    // Holodeck's -ConfigID credentials path can't find split site files and logs the password; the portal's helper
+    // makes the same change to both site files.
+    const credentials = body.set === 'Credentials';
     const steps = [
-      { title: `Set-HoloDeckConfig: ${def.label}`, command: 'Set-HoloDeckConfig', params: built.params, redact: built.redact },
+      {
+        title: `Set-HoloDeckConfig: ${def.label}`,
+        command: credentials ? 'HP-SetTargetCredentials' : 'Set-HoloDeckConfig',
+        params: credentials ? { ...built.params, ConfigID: cfg.config_id } : built.params,
+        redact: built.redact,
+      },
       { title: 'Read back configuration', command: 'HP-ConfigSummary', capture: 'summary' },
     ];
-    if (body.set === 'Credentials') (steps[0].params as Record<string, unknown>).ConfigID = cfg.config_id;
     const display = Object.fromEntries(Object.entries(built.params).map(([k, v]) => [k, built.redact.includes(k) ? '********' : v]));
     const job = configJob(admin, cfg, 'config-set', steps, { set: def.label, ...display });
     audit(admin.id, 'config.set', `config:${cfg.id}`, { set: body.set, values: display }, req.ip);
@@ -399,14 +430,14 @@ export async function adminRoutes(app: FastifyInstance) {
     const admin = requireAdmin(req);
     const cfg = configFor(req);
     const body = z
-      .object({ version: z.enum(VERSIONS), vvf: z.boolean().default(false), vSANMode: z.enum(['OSA', 'ESA']).optional(), deployVcfAutomation: z.boolean().default(false) })
+      .object({ version: versionSchema, vvf: z.boolean().default(false), vSANMode: z.enum(['OSA', 'ESA']).optional(), deployVcfAutomation: z.boolean().default(false) })
       .parse(req.body);
     const params: Record<string, unknown> = { Version: body.version, Site: 'a', DeveloperMode: true };
     if (body.vvf) params.VVF = true;
     if (body.vSANMode) params.vSANMode = body.vSANMode;
     if (body.deployVcfAutomation) params.DeployVcfAutomation = true;
     const job = configJob(admin, cfg, 'config-precheck', [{ title: 'Run Holodeck precheck', command: 'Start-HoloDeckPrecheck', params }], body, {
-      env: holodeckEnv(cfg),
+      holodeckEnv: true,
     });
     audit(admin.id, 'config.precheck', `config:${cfg.id}`, body, req.ip);
     return { job: jobView(job) };
@@ -434,7 +465,7 @@ export async function adminRoutes(app: FastifyInstance) {
       configId: cfg.id,
       userId: admin.id,
       routerId: router.id,
-      env: { ...holodeckEnv(cfg), inputInstanceId: instanceId },
+      env: { ...holodeckEnv(cfg, { holorouter_id: router.id }), inputInstanceId: instanceId },
       answers: [{ match: 'confirm the deletion', value: instanceId }],
       steps: [
         { title: `Import Holodeck config ${cfg.config_id}`, command: 'HP-ImportConfig', params: { ConfigID: cfg.config_id, Site: 'a' } },
@@ -461,7 +492,18 @@ export async function adminRoutes(app: FastifyInstance) {
       audit(admin.id, 'config.disable', `config:${cfg.id}`, null, req.ip);
       return { ok: true, disabled: true };
     }
-    run('DELETE FROM configs WHERE id = ?', cfg.id);
+    if (get("SELECT 1 FROM jobs WHERE config_id = ? AND status IN ('queued','running','waiting_input')", cfg.id)) {
+      throw new HttpError(409, 'A job for this configuration is still running. Wait for it to finish, or cancel it, first.');
+    }
+    const profiles = all<{ name: string }>('SELECT name FROM capacity_profiles WHERE config_id = ? ORDER BY name', cfg.id);
+    if (profiles.length) {
+      throw new HttpError(409, `Capacity profile${profiles.length > 1 ? 's' : ''} ${profiles.map((p) => `'${p.name}'`).join(', ')} use${profiles.length > 1 ? '' : 's'} this configuration. Delete ${profiles.length > 1 ? 'them' : 'it'} first.`);
+    }
+    tx(() => {
+      // Finished jobs keep their history (their display names the configuration) without the reference.
+      run('UPDATE jobs SET config_id = NULL WHERE config_id = ?', cfg.id);
+      run('DELETE FROM configs WHERE id = ?', cfg.id);
+    });
     audit(admin.id, 'config.unregister', `config:${cfg.id}`, null, req.ip);
     return { ok: true };
   });

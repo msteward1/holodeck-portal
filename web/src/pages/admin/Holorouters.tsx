@@ -39,6 +39,7 @@ const statusStyle: Record<HolorouterStatus, { label: string; cls: string }> = {
   offline: { label: 'Offline', cls: 'bg-red-500/15 text-red-300 ring-red-500/30' },
   error: { label: 'Error', cls: 'bg-red-500/15 text-red-300 ring-red-500/30' },
   removing: { label: 'Removing', cls: 'bg-slate-500/15 text-slate-300 ring-slate-500/30' },
+  resetting: { label: 'Resetting', cls: 'bg-blue-500/15 text-blue-300 ring-blue-500/30' },
 };
 
 export function RouterStatusBadge({ status }: { status: HolorouterStatus }) {
@@ -46,7 +47,7 @@ export function RouterStatusBadge({ status }: { status: HolorouterStatus }) {
   return <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ${s.cls}`}>{s.label}</span>;
 }
 
-const busy = (s: HolorouterStatus) => ['onboarding', 'deploying', 'removing'].includes(s);
+const busy = (s: HolorouterStatus) => ['onboarding', 'deploying', 'removing', 'resetting'].includes(s);
 
 function Checks({ router }: { router: Holorouter }) {
   if (!router.blockers.length && !router.warnings.length) {
@@ -93,7 +94,7 @@ interface RouterList {
 
 export function Holorouters() {
   const { data, reload } = useApi<RouterList>('/api/admin/holorouters', { interval: 10_000 });
-  const profiles = useApi<{ profiles: CapacityProfile[] }>('/api/admin/profiles');
+  const profiles = useApi<{ profiles: CapacityProfile[]; ovaRelease: string | null }>('/api/admin/profiles');
   const [dialog, setDialog] = useState<null | 'deploy' | 'import'>(null);
   const [job, setJob] = useState<string | null>(null);
   if (!data) return <Spinner className="mx-auto size-6" />;
@@ -203,19 +204,27 @@ export function Holorouters() {
         <ImportDialog profiles={profiles.data.profiles} onClose={() => setDialog(null)} onStarted={(id) => { setJob(id); void reload(); }} />
       )}
       {dialog === 'deploy' && profiles.data && (
-        <DeployDialog profiles={profiles.data.profiles} onClose={() => setDialog(null)} onStarted={(id) => { setJob(id); void reload(); }} />
+        <DeployDialog profiles={profiles.data.profiles} ovaRelease={profiles.data.ovaRelease} onClose={() => setDialog(null)} onStarted={(id) => { setJob(id); void reload(); }} />
       )}
     </div>
   );
 }
 
-function ProfileSelect({ profiles, value, onChange, allowNone }: { profiles: CapacityProfile[]; value: number | null; onChange: (id: number) => void; allowNone?: boolean }) {
+const release = (v: string | null | undefined) => (v ? v.split('.').slice(0, 3).map(Number).join('.') : '');
+
+/** A profile a router of this Holodeck release can't take: its configuration was created with another release. */
+const otherRelease = (p: CapacityProfile, routerRelease: string | null | undefined) =>
+  Boolean(routerRelease && p.holodeckVersion && release(p.holodeckVersion) !== release(routerRelease));
+
+function ProfileSelect({ profiles, value, onChange, allowNone, routerRelease }: { profiles: CapacityProfile[]; value: number | null; onChange: (id: number) => void; allowNone?: boolean; routerRelease?: string | null }) {
   return (
     <select className="input" value={value ?? ''} onChange={(e) => onChange(Number(e.target.value))}>
       {allowNone && <option value={0}>None: serve any configuration, with its own placement</option>}
       {profiles.map((p) => (
-        <option key={p.id} value={p.id}>
+        <option key={p.id} value={p.id} disabled={otherRelease(p, routerRelease)}>
           {p.name} — {p.cluster} / {p.datastore}
+          {p.holodeckVersion ? ` · Holodeck ${release(p.holodeckVersion)}` : ''}
+          {otherRelease(p, routerRelease) ? ` (the OVA is ${release(routerRelease)})` : ''}
         </option>
       ))}
     </select>
@@ -316,10 +325,11 @@ function ImportDialog({ profiles, onClose, onStarted }: { profiles: CapacityProf
   );
 }
 
-function DeployDialog({ profiles, onClose, onStarted }: { profiles: CapacityProfile[]; onClose: () => void; onStarted: (job: string) => void }) {
+function DeployDialog({ profiles, ovaRelease, onClose, onStarted }: { profiles: CapacityProfile[]; ovaRelease: string | null; onClose: () => void; onStarted: (job: string) => void }) {
   const run = useAction();
+  const usable = profiles.filter((p) => !otherRelease(p, ovaRelease));
   const [form, setForm] = useState({
-    profileId: profiles[0]?.id ?? 0,
+    profileId: usable[0]?.id ?? 0,
     vmName: '',
     hostname: '',
     ip: '',
@@ -336,7 +346,7 @@ function DeployDialog({ profiles, onClose, onStarted }: { profiles: CapacityProf
   const [busyNow, setBusy] = useState(false);
   const set = (patch: Partial<typeof form>) => setForm((f) => ({ ...f, ...patch }));
   const mismatch = form.confirm.length > 0 && form.password !== form.confirm;
-  const ok = form.hostname && form.ip && form.gateway && form.dnsServer && form.dnsDomain && form.ntpServer && form.password.length >= 8 && form.password === form.confirm;
+  const ok = usable.some((p) => p.id === form.profileId) && form.hostname && form.ip && form.gateway && form.dnsServer && form.dnsDomain && form.ntpServer && form.password.length >= 8 && form.password === form.confirm;
   const submit = async () => {
     setBusy(true);
     const { confirm: _c, ...body } = form;
@@ -363,9 +373,21 @@ function DeployDialog({ profiles, onClose, onStarted }: { profiles: CapacityProf
       }
     >
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Capacity profile" className="sm:col-span-2" help="vCenter placement for the router VM: datastore, management network and both trunk port groups.">
-          <ProfileSelect profiles={profiles} value={form.profileId} onChange={(profileId) => set({ profileId })} />
+        <Field
+          label="Capacity profile"
+          className="sm:col-span-2"
+          help="Placement for the router VM: datastore, management network and both trunk port groups. A router only serves configurations of its own Holodeck release, so only profiles whose configuration was created with the OVA's release can be chosen."
+        >
+          <ProfileSelect profiles={profiles} value={form.profileId} routerRelease={ovaRelease} onChange={(profileId) => set({ profileId })} />
         </Field>
+        {ovaRelease && usable.length === 0 && (
+          <div className="sm:col-span-2">
+            <InfoNote tone="warn">
+              The OVA in Settings is a Holodeck {ovaRelease} Holorouter, and no capacity profile uses a configuration created with Holodeck {ovaRelease}.
+              Create one (<Link className="underline" to="/admin/configs">Configurations</Link>, then <Link className="underline" to="/admin/profiles">Capacity profiles</Link>) first.
+            </InfoNote>
+          </div>
+        )}
         {(() => {
           const sel = profiles.find((p) => p.id === form.profileId);
           if (sel?.license && !sel.license.writable) {
@@ -463,15 +485,18 @@ export function HolorouterDetail() {
   const navigate = useNavigate();
   const { data, reload } = useApi<RouterDetailData>(`/api/admin/holorouters/${id}`, { interval: 15_000 });
   const configs = useApi<{ configs: { id: number; name: string }[] }>('/api/admin/configs');
-  const profiles = useApi<{ profiles: CapacityProfile[] }>('/api/admin/profiles');
+  const profiles = useApi<{ profiles: CapacityProfile[]; ovaRelease: string | null }>('/api/admin/profiles');
   const run = useAction();
   const [job, setJob] = useState<string | null>(null);
   const [configId, setConfigId] = useState<number | null>(null);
-  const [confirm, setConfirm] = useState<null | 'reset-state' | 'detach' | 'delete' | 'forget'>(null);
+  const [confirm, setConfirm] = useState<null | 'reset-state' | 'reset-router' | 'detach' | 'delete' | 'forget'>(null);
   const [logView, setLogView] = useState<{ name: string; text: string } | null>(null);
   const [rename, setRename] = useState<string | null>(null);
   useEffect(() => {
-    if (data?.holorouter.lastJobId && busy(data.holorouter.status)) setJob((j) => j ?? data.holorouter.lastJobId);
+    // A reset runs on the router, then waits in the portal for the reboot: follow whichever is current.
+    if (data?.holorouter.lastJobId && busy(data.holorouter.status)) {
+      setJob((j) => (data.holorouter.status === 'resetting' ? data.holorouter.lastJobId : j ?? data.holorouter.lastJobId));
+    }
   }, [data?.holorouter.lastJobId, data?.holorouter.status]);
   if (!data) return <Spinner className="mx-auto size-6" />;
   const r = data.holorouter;
@@ -491,6 +516,13 @@ export function HolorouterDetail() {
   };
   const detach = async (deleteVm: boolean) => {
     const res = await run(() => api.post<{ job: Job }>(`${base}/detach`, { deleteVm, confirm: r.name }), deleteVm ? 'Removing and deleting' : 'Detaching');
+    if (res) {
+      setJob(res.job.id);
+      void reload();
+    }
+  };
+  const reset = async () => {
+    const res = await run(() => api.post<{ job: Job }>(`${base}/reset`, { confirm: r.name }), 'Reset started');
     if (res) {
       setJob(res.job.id);
       void reload();
@@ -630,9 +662,16 @@ export function HolorouterDetail() {
                 }}
               >
                 {!r.profile && <option value="">Configuration placement</option>}
-                {profiles.data?.profiles.map((p) => (
-                  <option key={p.id} value={p.id}>{p.name}</option>
-                ))}
+                {profiles.data?.profiles.map((p) => {
+                  const other = Boolean(r.holodeckVersion && p.holodeckVersion && release(r.holodeckVersion) !== release(p.holodeckVersion));
+                  return (
+                    <option key={p.id} value={p.id} disabled={other && p.id !== r.profile?.id}>
+                      {p.name}
+                      {p.holodeckVersion ? ` · Holodeck ${release(p.holodeckVersion)}` : ''}
+                      {other ? ` (this router runs ${release(r.holodeckVersion)})` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </Field>
           )}
@@ -663,6 +702,27 @@ export function HolorouterDetail() {
             </div>
           )}
           <RouterIdlePolicy router={r} onSaved={() => void reload()} />
+          {!r.hostsPortal && (
+            <div className="space-y-2 border-t border-ink-700 pt-4">
+              <h3 className="label-caps">Reset Holodeck</h3>
+              <p className="text-xs text-slate-400">
+                Runs Holodeck’s Reset-HoloRouter: removes the router’s DNS, FRR, GitLab, Authentik, Vault and Kubernetes with their data,
+                its lab networks and Holodeck’s deployment state, then reboots it. The webtop and Kubernetes are set up again at boot; the
+                other services with the next lab. Staged installation files are kept.
+              </p>
+              <button
+                className="btn-danger"
+                disabled={Boolean(r.lab) || !r.holodeckConfigured || !['ready', 'attention', 'onboarding'].includes(r.status) || (busy(r.status) && r.status !== 'onboarding')}
+                onClick={() => setConfirm('reset-router')}
+              >
+                <RotateCcw className="size-4" /> Reset Holodeck
+              </button>
+              {r.lab && <p className="text-xs text-slate-500">Remove the router's lab first.</p>}
+              {!r.lab && !r.holodeckConfigured && (
+                <p className="text-xs text-slate-500">Nothing to reset yet: Holodeck configures a router with its first lab, and this one has had none.</p>
+              )}
+            </div>
+          )}
           {(
             <div className="space-y-2 border-t border-ink-700 pt-4">
               <h3 className="label-caps">Remove</h3>
@@ -735,8 +795,8 @@ export function HolorouterDetail() {
               </div>
               <div className="border-t border-ink-700 pt-4">
                 <InfoNote tone="warn">
-                  Only allowed when this router has no lab. Reset-HoloRouter is not available here: it uninstalls GitLab, Authentik,
-                  Vault, DNS and Kubernetes on the Holorouter, deletes their data and reboots it.
+                  Only allowed when this router has no lab. Clears Holodeck’s deployment state only; to reset the router’s services and
+                  lab networks as well, use Reset Holodeck in the Placement panel.
                 </InfoNote>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <button className="btn-danger" disabled={Boolean(r.lab)} onClick={() => setConfirm('reset-state')}>
@@ -823,6 +883,16 @@ export function HolorouterDetail() {
         confirmLabel="Reset"
         message="Clears Holodeck’s deployment state on this router so the next deployment starts fresh."
         onConfirm={() => command('reset-state')}
+      />
+      <ConfirmDialog
+        open={confirm === 'reset-router'}
+        onClose={() => setConfirm(null)}
+        danger
+        title={`Reset Holodeck on ${r.name}?`}
+        confirmLabel="Reset and reboot"
+        requireText={r.name}
+        message="Holodeck uninstalls the router’s services (DNS, FRR, GitLab, Authentik, Vault, Kubernetes) and deletes their data, removes its lab networks and deployment state, and reboots the router. The portal waits for it to come back and checks it. This cannot be undone."
+        onConfirm={reset}
       />
       <ConfirmDialog
         open={confirm === 'detach'}
@@ -1058,6 +1128,7 @@ function ProfileEditor({ profile, onClose, onSaved }: { profile: CapacityProfile
     cluster: profile?.cluster ?? '',
     resourcePool: profile?.resourcePool ?? '',
     folder: profile?.folder ?? '',
+    labFolder: profile?.labFolder ?? '',
     datastore: profile?.datastore ?? '',
     mgmtNetwork: profile?.mgmtNetwork ?? '',
     trunkA: profile?.trunkA ?? '',
@@ -1141,6 +1212,11 @@ function ProfileEditor({ profile, onClose, onSaved }: { profile: CapacityProfile
         {pick('Resource pool', form.resourcePool, (cluster?.resourcePools ?? []).map((p) => ({ value: p, label: p })), (v) => set({ resourcePool: v }), { optional: true })}
         {inventory?.apiType !== 'HostAgent' &&
           pick('VM folder', form.folder, (dc?.folders ?? []).map((f) => ({ value: f, label: f })), (v) => set({ folder: v }), { optional: true, help: 'For Holorouter VMs.' })}
+        {inventory?.apiType !== 'HostAgent' &&
+          pick('Lab VM folder', form.labFolder, (dc?.folders ?? []).map((f) => ({ value: f, label: f })), (v) => set({ labFolder: v }), {
+            optional: true,
+            help: 'Where Holodeck 9.1.1 and later place each lab’s nested hosts and appliances. Blank: the datacenter’s root VM folder. Older Holodeck ignores it.',
+          })}
         {pick(
           'Datastore',
           form.datastore,

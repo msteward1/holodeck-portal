@@ -237,14 +237,14 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 <section class="section" id="configurations" data-title="Configurations" data-group="Labs and users">
 <header class="sec-head"><div class="eyebrow">Labs and users</div><h1>Configurations</h1><p class="lead">A configuration wraps one Holodeck configuration (target vCenter or ESXi host, placement, depot) and decides who may deploy from it and with which defaults.</p></header>
 <h2>The Configurations page</h2>
-<p>Cards show each configuration: name, Holodeck config ID, target, cluster, datastore and trunk port group, a <span class="pill info">vCenter</span> or <span class="pill info">ESXi host</span> badge for the target type (<em>Target unknown</em> until the portal has connected to it), <span class="pill ok">Published</span> or <span class="pill muted">Disabled</span>, who may use it, how many labs use it, and an amber "unmanaged instance on &lt;router&gt;" tag when a router has a Holodeck instance bound to it that no portal lab owns. Below is a table of <strong>Holodeck configurations not yet in the portal</strong>: configurations the portal holds but that aren't registered.</p>
+<p>Cards show each configuration: name, Holodeck config ID, target, cluster, datastore and trunk port group, a <span class="pill info">vCenter</span> or <span class="pill info">ESXi host</span> badge for the target type (<em>Target unknown</em> until the portal has connected to it), the Holodeck release it belongs to (for example <span class="pill muted">Holodeck 9.1.1</span>), <span class="pill ok">Published</span> or <span class="pill muted">Disabled</span>, who may use it, how many labs use it, and an amber "unmanaged instance on &lt;router&gt;" tag when a router has a Holodeck instance bound to it that no portal lab owns. Disabled configurations are hidden until you turn on <span class="ui">Show disabled</span> next to <span class="ui">New configuration</span>; the switch shows how many are hidden, appears only when at least one configuration is disabled, and your browser remembers the setting. An amber <strong>!</strong> next to it means a hidden configuration still has active labs. Below is a table of <strong>Holodeck configurations not yet in the portal</strong>: configurations the portal holds but that aren't registered.</p>
 
 <h2>Adding a configuration</h2>
 <ul>
-  <li><span class="ui">New configuration</span>: name, description, target host (vCenter or ESXi FQDN/IP), username and password. The portal runs <code>New-HoloDeckConfig</code> on a free Holorouter, keeps the result and registers it. The password goes to Holodeck and the portal's encrypted store only, and is masked in the job output. Set placement and depot details afterwards.</li>
-  <li><strong>Register</strong> a configuration from the table: give it a display name and description.</li>
+  <li><span class="ui">New configuration</span>: name, description, target host (vCenter or ESXi FQDN/IP), username and password, and, when your routers run more than one Holodeck version, which <strong>Holodeck version</strong> creates it (default: the newest). The portal runs <code>New-HoloDeckConfig</code> on a free Holorouter with that version, keeps the result and registers it. The password goes to Holodeck and the portal's encrypted store only, and is masked in the job output. Set placement and depot details afterwards.</li>
+  <li><strong>Register</strong> a configuration from the table: give it a display name and description. It is assigned the Holodeck version most routers run.</li>
 </ul>
-<p>Configuration jobs (new, Holodeck settings, precheck) run on a router that is ready and idle, preferring the lowest slot; they need at least one Holorouter. Before every job on a router, the portal copies the configuration there, keeping that router's own instance binding, network status, precheck result and the placement, deployment options and depot settings of the lab it deployed. Holodeck never clears those settings itself, so a <strong>new deployment</strong> starts them from Holodeck's defaults and reruns the prechecks: nothing carries over from an earlier lab, and placement always follows the router's current capacity profile.</p>
+<p>Configuration jobs (new, Holodeck settings, precheck) run on a router that is ready and idle and runs the configuration's Holodeck release, preferring the lowest slot; they need at least one Holorouter. Before every job on a router, the portal copies the configuration there, keeping that router's own instance binding, network status, precheck result and the placement, deployment options and depot settings of the lab it deployed. Holodeck never clears those settings itself, so a <strong>new deployment</strong> starts them from Holodeck's defaults and reruns the prechecks: nothing carries over from an earlier lab, and placement always follows the router's current capacity profile.</p>
 
 <h2>Configuration tabs</h2>
 <div class="tablewrap"><table>
@@ -253,7 +253,7 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 <tr><td><span class="ui">General</span></td><td>Display name, description, <strong>Published</strong> toggle (disabled configurations are hidden from users), a summary of the Holodeck config (target, placement, version, vSAN mode, DNS domain, precheck), and <span class="ui">Unregister</span>. A configuration with lab history is disabled instead of removed.</td></tr>
 <tr><td><span class="ui">Entitlements</span></td><td>"All users may deploy from this configuration", or a list of users. Administrators can always deploy from every configuration.</td></tr>
 <tr><td><span class="ui">Deploy defaults</span></td><td>Pre-selected type, version and Holodeck options on the deploy form. Users can still change them.</td></tr>
-<tr><td><span class="ui">Depot &amp; placement</span></td><td><strong>Placement for unattended prechecks</strong> (cluster, datastore, resource pool, trunk port group; blank uses the Holodeck config's values) and <strong>Depot access</strong>: Broadcom download token (needed for online-depot deployments of VCF 9.0; VCF 9.1 asks for an activation code during the deployment instead), proxy (protocol, address, port, user, password) and offline depot (address and port needed for offline-depot deployments, except VCF 9.1 <span class="ui">Provision only</span>, which never connects to a depot). The deploy form greys out a depot type the configuration isn't set up for. Stored encrypted; leave secret fields blank to keep the saved value.</td></tr>
+<tr><td><span class="ui">Depot &amp; placement</span></td><td><strong>Placement for unattended prechecks</strong> (cluster, datastore, resource pool, trunk port group; blank uses the Holodeck config's values; used only when the precheck runs on a router without a capacity profile, otherwise the router's profile decides, as for labs) and <strong>Depot access</strong>: Broadcom download token (needed for online-depot deployments of VCF 9.0; VCF 9.1 asks for an activation code during the deployment instead), proxy (protocol, address, port, user, password) and offline depot (address and port needed for offline-depot deployments, except VCF 9.1 <span class="ui">Provision only</span>, which never connects to a depot). The deploy form greys out a depot type the configuration isn't set up for. Stored encrypted; leave secret fields blank to keep the saved value.</td></tr>
 <tr><td><span class="ui">Holodeck settings</span></td><td>Every <code>Set-HoloDeckConfig</code> parameter set as a form, grouped Target, Deployment, Depot and Advanced. Each runs as a job and reads the configuration back. Also <strong>Precheck</strong>: runs <code>Start-HoloDeckPrecheck</code> for a version (with VVF, vSAN mode and VCF Automation sizing options) to validate the target's CPU, memory, storage and networking.</td></tr>
 <tr><td><span class="ui">Maintenance</span></td><td><strong>Unmanaged instances</strong>, per router: if Holodeck on a router has an instance bound to this configuration that no portal lab owns (for example a manual test), remove it here. All its VMs are deleted; the router keeps its services and network configuration.</td></tr>
 </tbody></table></div>
@@ -263,6 +263,9 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 <ul>
   <li>A Holorouter with a <a href="#profiles" data-goto="profiles">capacity profile</a> serves only the profile's configuration: its networks and placement belong to that target. Its labs use the profile's cluster, datastore, resource pool and site A trunk port group.</li>
   <li>A Holorouter without a profile serves any configuration, and its labs use the configuration's placement.</li>
+  <li>A configuration belongs to the <strong>Holodeck release</strong> it was created with (the first three parts of the version, for example 9.1.0 or 9.1.1): its files follow that release's format and defaults. Only routers running the same release deploy it or run its configuration jobs. Likewise a router can only be given a capacity profile whose configuration matches its Holodeck release: the router page marks profiles for another release, and a router already on one shows a warning saying why it can't deploy. To use a target with a newer Holodeck, create a new configuration for it with that version; the existing one stays for routers that still run the older release. Configurations from before this rule were assigned the release most routers ran at the time.</li>
+  <li>The VCF versions offered for a configuration come from its routers' Holodeck (their <code>bom.json</code>), so a new Holodeck release brings its versions with it.</li>
+  <li>Holodeck 9.1.1 looks up the target's cluster by name before building nested hosts, even on a standalone ESXi host, which has none. For those targets the portal gives the router's configuration the target's host name as its cluster and runs the deployment step with PowerShell's default error handling, as a manual Holodeck session would, so the lookup's "not found" is only reported and Holodeck places on the host as before. The deployment log shows one harmless red "Cluster … was not found" message.</li>
   <li>On the deploy page, a configuration whose routers are all in use is greyed out ("all Holorouters in use"); one that no router serves is hidden from users and shown greyed to administrators.</li>
 </ul>
 </section>
@@ -480,8 +483,15 @@ docker exec -it holodeck-portal sh -c 'cd /opt/holodeck-portal/server &amp;&amp;
 <h2>vSphere requirements</h2>
 <ul>
   <li>The trunk port group a router's eth1 (site A) uses must carry that slot's site A VLAN range; eth2 (site B) its site B range.</li>
-  <li>Holodeck requires promiscuous mode, MAC address changes and forged transmits on those port groups.</li>
-  <li>The lab's nested ESX hosts use the same site A trunk port group as their router.</li>
+  <li>Holodeck's precheck checks the security settings of those port groups, and Holodeck 9.1.1 changed the rule for distributed switches:
+    <ul>
+      <li><strong>Distributed (VDS) port groups, Holodeck 9.1.0:</strong> promiscuous mode and forged transmits <em>Accept</em>.</li>
+      <li><strong>Distributed (VDS) port groups, Holodeck 9.1.1:</strong> promiscuous mode <em>Reject</em>, MAC learning enabled, forged transmits <em>Accept</em>.</li>
+      <li><strong>Standard vSwitch port groups (both releases):</strong> promiscuous mode, MAC address changes and forged transmits <em>Accept</em>.</li>
+    </ul>
+    One distributed port group can't pass both releases' checks: give the capacity profiles of each Holodeck release their own trunk port groups.</li>
+  <li>Keep <code>[ ] * ?</code> out of trunk port group names. Holodeck looks the port group up by name with PowerCLI, which reads those characters as a wildcard pattern: the precheck passes, but the nested host build fails with "Cannot bind parameter 'Portgroup'".</li>
+  <li>The lab's nested ESX hosts use the same site A trunk port group as their router. Changing a capacity profile's trunk port groups doesn't move the NICs of routers already deployed with it: move each router VM's network adapters 2 and 3 (eth1, eth2) to the new port groups in vCenter, or the lab's hosts are built but can't be reached.</li>
 </ul>
 <div class="callout warn"><span class="t">Untagged traffic and DHCP</span>Holodeck serves DHCP on its untagged <code>Untagged-HOL</code> network on eth1. Routers whose eth1 shares one port group share that untagged segment, and every router's trunk sees every VLAN on it. Giving each slot its own trunk port group, carrying only that slot's VLAN range, keeps labs apart.</div>
 
@@ -495,7 +505,7 @@ docker exec -it holodeck-portal sh -c 'cd /opt/holodeck-portal/server &amp;&amp;
   <li><span class="ui">Capacity profiles</span> → <span class="ui">New profile</span>. Give it a name.</li>
   <li>Choose the <strong>vCenter (from configuration)</strong>: the portal connects with that configuration's target credentials.</li>
   <li>Click <span class="ui">Read inventory</span> (later <span class="ui">Refresh inventory</span>). A short job reads datacenters, clusters, resource pools, VM folders, datastores (with free space) and networks; the result is kept until you refresh it.</li>
-  <li>Pick <strong>Datacenter</strong>, <strong>Cluster</strong>, optional <strong>Resource pool</strong> and <strong>VM folder</strong> (for router VMs), <strong>Datastore</strong>, <strong>Management network</strong> (the router's eth0; needs outbound access), <strong>Trunk port group — site A</strong> (router eth1 and the lab's nested hosts) and <strong>Trunk port group — site B</strong> (router eth2, for dual-site later). Save.</li>
+  <li>Pick <strong>Datacenter</strong>, <strong>Cluster</strong>, optional <strong>Resource pool</strong> and <strong>VM folder</strong> (for router VMs), optional <strong>Lab VM folder</strong> (where Holodeck 9.1.1 and later place each lab's nested hosts and appliances; blank uses the datacenter's root VM folder, and older Holodeck ignores it), <strong>Datastore</strong>, <strong>Management network</strong> (the router's eth0; needs outbound access), <strong>Trunk port group — site A</strong> (router eth1 and the lab's nested hosts) and <strong>Trunk port group — site B</strong> (router eth2, for dual-site later). Save.</li>
 </ol>
 <p>The site A trunk can't be the management network. Distributed port groups are marked <em>(dvPG)</em>.</p>
 
@@ -562,10 +572,10 @@ docker exec -it holodeck-portal sh -c 'cd /opt/holodeck-portal/server &amp;&amp;
 <tr><td>Enable GitOps</td><td>Optional (GitLab on the router)</td></tr>
 <tr><td>Stage installation files</td><td>Versions copied from another router once the new one passes its checks</td></tr>
 </tbody></table></div>
-<p>Before anything starts, the portal needs an OVA it can authenticate (see <strong>OVA SHA-256</strong> in <a href="#settings" data-goto="settings">Settings</a>) and an approved certificate on the profile (see <a href="#profiles" data-goto="profiles">Capacity profiles</a>). The job runs in the portal and:</p>
+<p>Before anything starts, the portal needs an OVA it can authenticate (see <strong>OVA SHA-256</strong> in <a href="#settings" data-goto="settings">Settings</a>) and an approved certificate on the profile (see <a href="#profiles" data-goto="profiles">Capacity profiles</a>). The OVA must also be of the Holodeck release the profile's configuration was created with, because a router only serves configurations of its own release: an OVA whose file name names another release (for example <code>holorouter-9.1.1.0868.ova</code> for a 9.1.0 configuration) cannot be chosen in the dialog (it shows the OVA's release next to such profiles) and is refused if submitted, and the job checks the downloaded OVA again before deploying. The job runs in the portal and:</p>
 <ol class="steps">
   <li>downloads the OVA into the portal's cache (it needs the OVA's size plus 2 GB free) and checks its SHA-256;</li>
-  <li>checks that vCenter presents the approved certificate, signs in (strictly, where enabled) and deploys the VM with PowerCLI, then powers it on. On a standalone ESXi host the VM is deployed powered off, its NICs and settings are written, then it is powered on;</li>
+  <li>checks that vCenter presents the approved certificate, signs in (strictly, where enabled) and deploys the VM with PowerCLI, then powers it on. On a standalone ESXi host the portal uploads the OVA's disk to the host itself (over HTTPS that only accepts the host's approved certificate), then writes the VM's NICs and settings and powers it on;</li>
   <li>waits for first boot (SSH, then the webtop answering, up to 45 minutes);</li>
   <li><strong>onboards the router</strong>: installs the portal's SSH key and gives the router its own SSH host keys (below), pins the new key and runs the router checks.</li>
 </ol>
@@ -612,7 +622,7 @@ docker exec -it holodeck-portal sh -c 'cd /opt/holodeck-portal/server &amp;&amp;
 </ul>
 </td></tr>
 </tbody></table></div>
-<div class="callout danger"><span class="t">The portal never resets a Holorouter</span>Holodeck's <code>Reset-HoloRouter</code> (and <code>-ResetHoloRouter</code>) uninstall Kubernetes, GitLab, Authentik, Vault, Technitium DNS and FRR, delete their data, restore an old firewall and reboot. The portal refuses to run them. A router that Holodeck has already configured, or that has leftover instances, must be cleaned up outside the portal or replaced with a fresh one.</div>
+<div class="callout warn"><span class="t">A router Holodeck has already configured</span>Import stops at the "already configured" blocker. Reset the router with <span class="ui">Reset Holodeck</span> on its page (see <a href="#router-reset" data-goto="router-reset">Resetting a router</a>); the router check that follows imports it. Leftover Holodeck instances are not removed by a reset: delete them in vCenter first.</div>
 
 <h2>The router page</h2>
 <ul>
@@ -622,7 +632,8 @@ docker exec -it holodeck-portal sh -c 'cd /opt/holodeck-portal/server &amp;&amp;
   <li><strong>SSH host key</strong>: if another router presents the same key, the page says so and offers <span class="ui">Renew SSH host key</span>. It runs a short job that gives the router its own keys; labs and open sessions on the router carry on.</li>
   <li><strong>Installation files</strong>: see <a href="#staging" data-goto="staging">Installation files</a>.</li>
   <li><strong>Services</strong>: the Holorouter's services (name, FQDN, address) and a link to its Technitium DNS. Holodeck's own DNS cmdlets don't work on 9.1 Holorouters, so manage extra DNS records in Technitium.</li>
-  <li><strong>Holodeck commands</strong>: run <code>Get-HoloDeckBGPConfig</code> or <code>Get-HolorouterServices</code> against a configuration on this router; <code>Reset-HoloDeckState</code> clears Holodeck's deployment state (only when the router has no lab).</li>
+  <li><strong>Reset Holodeck</strong>: see <a href="#router-reset" data-goto="router-reset">Resetting a router</a>.</li>
+  <li><strong>Holodeck commands</strong>: run <code>Get-HoloDeckBGPConfig</code> or <code>Get-HolorouterServices</code> against a configuration on this router; <code>Reset-HoloDeckState</code> clears only Holodeck's deployment state (only when the router has no lab).</li>
   <li><strong>Configured subnets</strong> for site A and B, and <strong>Holodeck logs</strong> with a viewer.</li>
   <li>Header buttons: <span class="ui">Webtop</span>, <span class="ui">Check now</span>, and the pencil icon to rename the router.</li>
 </ul>
@@ -644,6 +655,19 @@ docker exec -it holodeck-portal sh -c 'cd /opt/holodeck-portal/server &amp;&amp;
   <li>Switching a router back to <em>Direct</em> removes the firewall rule and the relay; the router's own link works again.</li>
   <li>Users must be able to reach the portal on ports 8441–8472.</li>
 </ul>
+
+<h2 id="router-reset">Resetting a router</h2>
+<p><span class="ui">Reset Holodeck</span> (Placement panel on the router page) runs Holodeck's <code>Reset-HoloRouter</code> (with <code>-ResetHoloDeckState</code> on Holodeck 9.1.1, which 9.1.0 doesn't have; the portal clears the deployment state either way). Use it to start a router over, for example after a failed lab, or to import a router Holodeck has configured before.</p>
+<p>Holodeck configures a router with its first lab. A router that has had no lab yet (fresh from the OVA) has nothing to reset: the button is unavailable, with a note saying so.</p>
+<ul>
+  <li><strong>What it removes</strong>: Technitium DNS, FRR, GitLab, Authentik, Vault and Kubernetes with their data; the router's lab networks and startup script; and Holodeck's deployment state. Holodeck also restores the firewall it saved when it first configured the router.</li>
+  <li><strong>What it keeps</strong>: the portal's SSH access, the router's host keys, its Holodeck configurations (marked "NotConfigured") and staged installation files.</li>
+  <li><strong>When</strong>: the router has no lab and no running job, is Ready, Needs attention or Onboarding, and doesn't also run the portal. Type the router's name to confirm.</li>
+  <li><strong>How it runs</strong>: the reset job runs on the router; the portal holds back Holodeck's reboot until the job has reported, then reboots the router. A second job waits in the portal for the reboot and for the webtop, which the router sets up again at boot together with Kubernetes (allow 10–20 minutes). A router check follows. The router shows <em>Resetting</em> throughout and gets no labs.</li>
+  <li>Holodeck installs the other services and the lab networks again with the router's next lab.</li>
+  <li>If the router doesn't come back within 45 minutes, it shows <em>Needs attention</em> with the reason; <span class="ui">Check now</span> checks it again.</li>
+</ul>
+<p>Lab removal never resets the router: the portal never passes <code>-ResetHoloRouter</code> to Holodeck.</p>
 
 <h2>Removing a router</h2>
 <div class="tablewrap"><table>
@@ -766,7 +790,7 @@ docker exec -it holodeck-portal sh -c 'cd /opt/holodeck-portal/server &amp;&amp;
   <li>Shut down and power on also handle the VCF Installer / Cloud Builder VM, which Holodeck's own name match misses.</li>
   <li>Removal deletes VMs Holodeck leaves behind, verifies nothing remains and clears the instance from the configuration.</li>
   <li>Suspend, force off and power state are read and set directly on vCenter.</li>
-  <li>The portal never edits Holodeck's own files and never runs <code>Reset-HoloRouter</code> or <code>-ResetHoloRouter</code>.</li>
+  <li>The portal never edits Holodeck's own code. It runs <code>Reset-HoloRouter</code> only when an administrator resets a router (<a href="#router-reset" data-goto="router-reset">Resetting a router</a>), and never passes <code>-ResetHoloRouter</code>.</li>
 </ul>
 
 <h2>Where to look</h2>
@@ -852,11 +876,13 @@ tail -f /var/lib/holodeck-portal-agent/jobs/&lt;id&gt;/output.log   # the job's 
 <thead><tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr></thead>
 <tbody>
 <tr><td>Needs attention after import</td><td>A blocker</td><td>Read the router card; fix; <span class="ui">Check now</span></td></tr>
-<tr><td>"…already configured this router's lab networks…"</td><td>Holodeck configured the router before</td><td>Use a fresh router (the portal won't reset it)</td></tr>
+<tr><td>"…already configured this router's lab networks…"</td><td>Holodeck configured the router before</td><td><span class="ui">Reset Holodeck</span> on the router page, or use a fresh router</td></tr>
+<tr><td>Needs attention after a reset: "Timed out … the webtop did not start"</td><td>The router came back but its first-boot setup didn't start the webtop (for example, the webtop is turned off in the OVA properties)</td><td>Check <span class="path">/var/log</span> and <code>kubectl get pods -A</code> on the router; <span class="ui">Check now</span> once it answers</td></tr>
 <tr><td>Webtop not answering</td><td>First boot not finished or webtop pod down</td><td>Wait; <code>kubectl get pods -A</code> on the router</td></tr>
 <tr><td>Offline</td><td>SSH fails</td><td>Power/network; if redeployed at the same address, <span class="ui">Forget without contacting it</span> and import again</td></tr>
 <tr><td>Staging: "needs N GB free (with a 5 GB margin)"</td><td>Router disk full</td><td>Unstage an unused version</td></tr>
 <tr><td>Staging: checksum mismatch or interrupted</td><td>Network or disk error</td><td>Stage again; it resumes</td></tr>
+<tr><td>"This OVA is a Holodeck … Holorouter, but the capacity profile's configuration was created with Holodeck …"</td><td>The OVA in Settings and the profile's configuration are of different Holodeck releases</td><td>Choose a profile whose configuration matches the OVA's release (create the configuration and profile if needed), or set the OVA of the configuration's release</td></tr>
 <tr><td>Deploy new fails while deploying the OVA</td><td>Placement, port groups or VM name</td><td>Read the PowerCLI message in the job</td></tr>
 <tr><td>"Set the Holorouter OVA URL in Settings"</td><td>No OVA URL</td><td>Settings → Holorouters</td></tr>
 <tr><td>"The OVA's SHA-256 is …, not the approved …"</td><td>The depot's file isn't the approved one</td><td>Find out why before changing the digest</td></tr>

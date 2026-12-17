@@ -2,6 +2,54 @@
 
 All notable changes for users of Holodeck Portal. Versions follow [semantic versioning](https://semver.org/).
 
+## 1.0.5
+
+Holodeck 9.1.1 support. Routers running Holodeck 9.1.0 and 9.1.1 can be used side by side.
+
+- Holodeck 9.1.1: each configuration records the Holodeck release it was created with (existing configurations get
+  the release most of your routers run), and only routers running that release deploy it. New configuration lets you
+  choose the release, and the configuration cards show it. A router can only take a capacity profile of its own
+  release; the router page shows each profile's release and says why a mismatched one can't be used.
+- Holodeck 9.1.1: the VCF versions offered come from the routers' own Holodeck (its bill of materials), so 9.1.1.0 is
+  offered by 9.1.1 routers, and the deploy form defaults to the newest version available.
+- Holodeck 9.1.1: capacity profiles have an optional Lab VM folder (an existing vCenter folder) for a lab's nested
+  hosts and appliances; blank keeps the datacenter's root folder.
+- Holodeck 9.1.1 on standalone ESXi hosts: deployments no longer fail at Holodeck's cluster lookup (the job log shows
+  one harmless "Cluster ... was not found" message).
+- New: Reset Holodeck on a router without a lab runs Holodeck's Reset-HoloRouter (and clears its deployment state),
+  then reboots the router, waits for it and checks it. It needs a typed confirmation and isn't available on the
+  portal's own host or on a router Holodeck hasn't configured yet (no lab so far).
+- New: the admin Configurations page hides disabled configurations behind a "Show disabled" switch; an amber "!"
+  marks hidden ones that still have active labs.
+- New: a lab that failed while Holodeck was building its nested ESX hosts shows a warning before Retry deployment,
+  because Holodeck can't resume that step (it builds a new set of hosts and leaves the partial ones behind); removing
+  and redeploying is suggested instead.
+- Fix: deploying a Holorouter to a standalone ESXi host failed with "Invalid URI". The portal now uploads the OVA to
+  the host itself, over HTTPS that only accepts the host's approved certificate.
+- Fix: deploying a Holorouter into vCenter with strict certificate checking failed for a configuration that had never
+  run a precheck.
+- Deploy new only offers capacity profiles whose configuration matches the Holodeck release of the OVA in Settings,
+  and the job checks the downloaded OVA's release again before deploying.
+- Fix: resuming (Retry deployment) a lab could use the wrong VCF version or lose the nested hosts' certificate
+  thumbprints Holodeck had recorded, so the VCF Installer rejected the management domain.
+- Fix: configuration prechecks on a new configuration failed with an empty datastore; they now use the capacity
+  profile of the router they run on, like labs.
+- Fix: changing a configuration's target host credentials failed, and unregistering a configuration failed once any
+  job had run for it. Unregistering a configuration that past labs refer to now says it disables it instead.
+
+Holodeck 9.1.1 changed its check of distributed (VDS) trunk port groups: 9.1.0 requires promiscuous mode Accept,
+9.1.1 requires promiscuous mode Reject with MAC learning enabled (forged transmits Accept in both). One distributed port
+group can't serve both releases, so give the capacity profiles of each release their own trunk port groups. Standard
+vSwitch port groups are unchanged.
+
+Known issues (Holodeck 9.1, reported upstream):
+
+- VVF 9.1 labs: Holodeck sizes the nested hosts at 32 GB, which is too little for VCF 9.1.1 (VCF Operations
+  telemetry can stall). A later version will let you choose a larger host size when deploying.
+- VVF 9.1 labs: Holodeck's step that disables the vSAN HCL warning reports an error; the deployment continues.
+
+Not yet tested: the Online depot token prompt of a full Holodeck 9.1.1 deployment. Feedback welcome.
+
 ## 1.0.4
 
 - Security: transferring or removing a lab now also ends webtop desktops that were already open through the

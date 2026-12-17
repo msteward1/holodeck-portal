@@ -72,7 +72,7 @@ function LabHeader({ lab, onChanged }: { lab: Lab; onChanged: () => void }) {
   const now = useNow(30_000);
   const [creds, setCreds] = useState(false);
   const [lease, setLease] = useState(false);
-  const [confirm, setConfirm] = useState<null | 'remove' | 'stop' | 'force' | 'suspend'>(null);
+  const [confirm, setConfirm] = useState<null | 'remove' | 'stop' | 'force' | 'suspend' | 'retry'>(null);
   const isAdmin = user?.role === 'admin';
   const busy = Boolean(lab.activeJob);
   const ready = lab.status === 'ready';
@@ -107,6 +107,11 @@ function LabHeader({ lab, onChanged }: { lab: Lab; onChanged: () => void }) {
       {lab.status === 'failed' && lab.error && (
         <div className="mt-4">
           <ErrorNote>{lab.error}</ErrorNote>
+        </div>
+      )}
+      {lab.status === 'failed' && lab.resumeRisk && (
+        <div className="mt-4">
+          <InfoNote tone="warn">{lab.resumeRisk.message}</InfoNote>
         </div>
       )}
       <IdleNote lab={lab} onChanged={onChanged} />
@@ -156,7 +161,11 @@ function LabHeader({ lab, onChanged }: { lab: Lab; onChanged: () => void }) {
         )}
         {lab.status === 'failed' && (
           <>
-            <button className="btn-primary" disabled={busy} onClick={() => post(`/api/labs/${lab.id}/retry`, {}, 'Retry started')}>
+            <button
+              className={lab.resumeRisk ? 'btn-secondary' : 'btn-primary'}
+              disabled={busy}
+              onClick={() => (lab.resumeRisk ? setConfirm('retry') : post(`/api/labs/${lab.id}/retry`, {}, 'Retry started'))}
+            >
               <RotateCcw className="size-4" /> Retry deployment
             </button>
             <button className="btn-secondary" disabled={busy} onClick={() => post(`/api/labs/${lab.id}/diagnostics`, { full: true }, 'Diagnostics export started')}>
@@ -203,6 +212,20 @@ function LabHeader({ lab, onChanged }: { lab: Lab; onChanged: () => void }) {
         confirmLabel="Force off"
         message="Hard powers off the lab's VMs on the target vCenter without a graceful VCF shutdown. vSAN or appliances may need recovery afterwards."
         onConfirm={() => post(`/api/labs/${lab.id}/power`, { action: 'force-off' }, 'Force power-off started')}
+      />
+      <ConfirmDialog
+        open={confirm === 'retry'}
+        onClose={() => setConfirm(null)}
+        danger
+        title="Resume this deployment anyway?"
+        confirmLabel="Resume anyway"
+        message={
+          <>
+            {lab.resumeRisk?.message} If you resume, check the target vCenter afterwards for nested ESX VMs of instance{' '}
+            <code>{lab.instanceId}</code> left over from the failed attempt.
+          </>
+        }
+        onConfirm={() => run(() => api.post(`/api/labs/${lab.id}/retry`, { confirmRisk: true }), 'Retry started').then(onChanged)}
       />
       <ConfirmDialog
         open={confirm === 'remove'}

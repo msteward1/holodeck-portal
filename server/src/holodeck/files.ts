@@ -57,7 +57,7 @@ export function readHoloConfig(configId: string, site: 'a' | 'b' = 'a'): HoloCon
       cluster: t.cluster ?? null,
       resourcePool: t.resourcePool ?? null,
       datastore: t[`datastore-${site}`] ?? null,
-      portGroup: t[`networkPortGroup-${site}`] ?? null,
+      portGroup: portGroupName(t[`networkPortGroup-${site}`]),
     },
     version: s.version ?? null,
     domain: s.domain ?? null,
@@ -163,4 +163,17 @@ export function listHoloLogs() {
 export function holoLogPath(name: string) {
   if (!/^[\w.-]+\.log$/.test(name)) throw new Error('Invalid log name');
   return path.join(config.holodeckRoot, 'logs', name);
+}
+
+/**
+ * A port group as Holodeck writes it: a name (up to 9.1.0) or, from 9.1.1, an object with PortGroupName,
+ * VirtualSwitch, SwitchType and MoRef.
+ */
+export function portGroupName(value: unknown): string | null {
+  if (typeof value === 'string') return value || null;
+  if (value && typeof value === 'object' && 'PortGroupName' in value) {
+    const name = (value as { PortGroupName?: unknown }).PortGroupName;
+    return typeof name === 'string' && name ? name : null;
+  }
+  return null;
 }

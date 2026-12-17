@@ -170,7 +170,7 @@ const migrations: string[] = [
     is_primary       INTEGER NOT NULL DEFAULT 0,
     origin           TEXT NOT NULL CHECK (origin IN ('primary','imported','deployed')),
     profile_id       INTEGER REFERENCES capacity_profiles(id),
-    status           TEXT NOT NULL,           -- onboarding, deploying, ready, attention, offline, error, removing
+    status           TEXT NOT NULL,           -- onboarding, deploying, ready, attention, offline, error, removing, resetting
     vm_name          TEXT,
     holodeck_version TEXT,
     inspection       TEXT,                    -- JSON of the last health / cleanliness check
@@ -257,6 +257,18 @@ const migrations: string[] = [
     WHERE key = 'updates' AND json_extract(value, '$.source.type') = 'gitlab' AND json_extract(value, '$.source.url') LIKE 'http://%';
   -- Notices an administrator chose not to see again (JSON array of notice IDs).
   ALTER TABLE users ADD COLUMN dismissed_notices TEXT;
+  `,
+  // 10: a configuration belongs to the Holodeck release it was created with (its files follow that release's format);
+  // only routers running that release deploy it. Existing configurations: the release most routers run.
+  `
+  ALTER TABLE configs ADD COLUMN holodeck_version TEXT;
+  UPDATE configs SET holodeck_version = (
+    SELECT holodeck_version FROM holorouters WHERE holodeck_version IS NOT NULL
+    GROUP BY holodeck_version ORDER BY COUNT(*) DESC, holodeck_version DESC LIMIT 1);
+  `,
+  // 11: VM folder for a profile's labs (Holodeck 9.1.1 and later place nested hosts and appliances there).
+  `
+  ALTER TABLE capacity_profiles ADD COLUMN lab_folder TEXT NOT NULL DEFAULT '';
   `,
 ];
 

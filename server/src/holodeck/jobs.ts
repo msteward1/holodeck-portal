@@ -24,6 +24,11 @@ export interface JobStep {
   params?: Record<string, unknown>;
   capture?: string;
   redact?: string[];
+  /**
+   * PowerShell's error preference for this step only. Jobs run with 'Stop'; 'Continue' runs a Holodeck command as an
+   * interactive session would, where errors Holodeck itself doesn't stop on are only reported.
+   */
+  errorAction?: 'Continue';
 }
 
 export interface JobSpec {

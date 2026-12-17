@@ -81,6 +81,8 @@ export interface Lab {
   removedAt: string | null;
   activeJob: { id: string; type: string; status: JobStatus; startedAt: string | null } | null;
   lastJobId: string | null;
+  /** Why resuming this failed deployment is unlikely to work; the portal asks for confirmation first. */
+  resumeRisk: { stage: 'esx-build'; message: string } | null;
   hasCredentials: boolean;
   links: ConsoleLink[];
   nodeCount: number;
@@ -197,7 +199,7 @@ export interface PoolSlot {
   holorouter: { id?: number; name?: string; status: string } | null;
 }
 
-export type HolorouterStatus = 'onboarding' | 'deploying' | 'ready' | 'attention' | 'offline' | 'error' | 'removing';
+export type HolorouterStatus = 'onboarding' | 'deploying' | 'ready' | 'attention' | 'offline' | 'error' | 'removing' | 'resetting';
 
 export interface RouterInspection {
   hostname?: string;
@@ -219,6 +221,7 @@ export interface RouterInspection {
 export interface Holorouter {
   id: number;
   name: string;
+  holodeckConfigured: boolean;
   address: string;
   /** Pinned SSH host key ("ssh-ed25519 SHA256:…"). */
   hostKey: string | null;
@@ -279,11 +282,15 @@ export interface CapacityProfile {
   name: string;
   configId: number;
   configName: string | null;
+  /** Holodeck release of the profile's configuration. */
+  holodeckVersion?: string | null;
   vcenter: string | null;
   datacenter: string;
   cluster: string;
   resourcePool: string;
   folder: string;
+  /** VM folder for labs (Holodeck 9.1.1 and later); '' = the datacenter's root. */
+  labFolder?: string;
   datastore: string;
   mgmtNetwork: string;
   trunkA: string;

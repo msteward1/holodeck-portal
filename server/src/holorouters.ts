@@ -24,12 +24,13 @@ import { getConfigFile } from './holodeck/configstore.js';
 import { HttpError, getConfig, type UserRow } from './labs.js';
 
 import { cachedStaging, hasVersion, refreshRouterStaging, stagingOf, type Staging, type VersionStaging } from './staging.js';
+import { VERSIONS } from './holodeck/catalog.js';
 import { effectiveWebtopMode, firewallCommand, gatewayPort, gatewayUrl, hostsPortal, syncRelays } from './webtop-gateway.js';
 import { pemBlocks } from './certificate.js';
 
 const execFileP = promisify(execFile);
 
-export type RouterStatus = 'onboarding' | 'deploying' | 'ready' | 'attention' | 'offline' | 'error' | 'removing';
+export type RouterStatus = 'onboarding' | 'deploying' | 'ready' | 'attention' | 'offline' | 'error' | 'removing' | 'resetting';
 
 export interface RouterRow {
   id: number;
@@ -67,6 +68,8 @@ export interface ProfileRow {
   cluster: string;
   resource_pool: string;
   folder: string;
+  /** VM folder for this profile's labs (Holodeck's vm_folder_name, 9.1.1 and later); '' = the datacenter's root. */
+  lab_folder: string;
   datastore: string;
   mgmt_network: string;
   trunk_a: string;
@@ -339,6 +342,9 @@ export function evaluate(router: RouterRow, forImport = false) {
   if (!nic('eth1')?.present) blockers.push('eth1 (trunk for site A) is missing.');
   if (!nic('eth2')?.present) warnings.push('eth2 (trunk for site B) is missing; dual-site labs will need it.');
   if (insp.vcenterReachable === false) blockers.push('The router cannot reach vCenter on port 443.');
+  const profile = routerProfile(router);
+  const mismatch = profile && profileVersionMismatch(router, profile);
+  if (mismatch) warnings.push(mismatch);
   if ((insp.diskFreeGB ?? 999) < 20) warnings.push(`Only ${insp.diskFreeGB} GB free on /holodeck-runtime.`);
   const managed = new Set(all<{ instance_id: string }>('SELECT instance_id FROM labs WHERE holorouter_id = ?', router.id).map((r) => r.instance_id));
   const foreign = (insp.instances ?? []).filter((i) => !managed.has(i.toLowerCase()));
@@ -348,7 +354,7 @@ export function evaluate(router: RouterRow, forImport = false) {
   const configured = (insp.configs ?? []).some((c) => c.holorouterStatus === 'Configured') || insp.startupScript || (insp.vlanInterfaces ?? 0) > 0;
   if (forImport && configured) {
     blockers.push(
-      'Holodeck has already configured this router\'s lab networks (startup script / holorouterStatus), possibly for another CIDR. Reset it outside the portal (Reset-HoloRouter) before importing.',
+      'Holodeck has already configured this router\'s lab networks (startup script / holorouterStatus), possibly for another CIDR. Reset it with “Reset Holodeck” on this router’s page (Reset-HoloRouter).',
     );
   }
   return { blockers, warnings };
@@ -361,6 +367,7 @@ export function routerView(router: RouterRow) {
   return {
     id: router.id,
     name: router.name,
+    holodeckConfigured: hasHolodeckConfig(router),
     address: router.address,
     mgmtIp: router.mgmt_ip,
     slot: router.slot,
@@ -421,11 +428,14 @@ export function profileView(p: ProfileRow) {
     name: p.name,
     configId: p.config_id,
     configName: cfg?.name ?? null,
+    /** The Holodeck release of the profile's configuration; only routers running it can use the profile. */
+    holodeckVersion: cfg?.holodeck_version ?? null,
     vcenter: cfg ? readHoloConfig(cfg.config_id, 'a').target.hostname : null,
     datacenter: p.datacenter,
     cluster: p.cluster,
     resourcePool: p.resource_pool,
     folder: p.folder,
+    labFolder: p.lab_folder,
     datastore: p.datastore,
     mgmtNetwork: p.mgmt_network,
     trunkA: p.trunk_a,
@@ -444,7 +454,7 @@ export function profileView(p: ProfileRow) {
 // ---------------------------------------------------------------------------
 
 /** The Holodeck version most routers run (ties: the newest), as a baseline for the version warning. */
-function commonHoloDeckVersion(): string | null {
+export function commonHoloDeckVersion(): string | null {
   const counts = new Map<string, number>();
   for (const r of listRouters()) if (r.holodeck_version) counts.set(r.holodeck_version, (counts.get(r.holodeck_version) ?? 0) + 1);
   const ranked = [...counts].sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0], undefined, { numeric: true }));
@@ -461,13 +471,17 @@ const USABLE: RouterStatus[] = ['ready'];
  * A router to run Holodeck's configuration cmdlets on (New-/Set-HoloDeckConfig, precheck): the portal itself has
  * no Holodeck. Healthy routers only; idle ones first, then the lowest slot.
  */
-export function workbenchRouter(): RouterRow {
+/** A router to run Holodeck configuration work on; with a version, one running that Holodeck release. */
+export function workbenchRouter(version?: string | null): RouterRow {
   const busy = new Set(
     all<{ r: number }>("SELECT DISTINCT holorouter_id AS r FROM jobs WHERE exclusive = 1 AND status IN ('queued','running','waiting_input') AND holorouter_id IS NOT NULL").map((x) => x.r),
   );
   const candidates = listRouters()
-    .filter((r) => ['ready', 'attention'].includes(r.status))
+    .filter((r) => ['ready', 'attention'].includes(r.status) && routerMatchesConfigVersion(r, version))
     .sort((a, b) => Number(busy.has(a.id)) - Number(busy.has(b.id)) || Number(a.status !== 'ready') - Number(b.status !== 'ready') || a.slot - b.slot);
+  if (!candidates.length && version && listRouters().some((r) => ['ready', 'attention'].includes(r.status))) {
+    throw new HttpError(409, `No available Holorouter runs Holodeck ${holodeckLine(version)}.`);
+  }
   if (!candidates.length) throw new HttpError(409, 'Add a Holorouter first: Holodeck configurations are created and checked on a Holorouter.');
   return candidates[0];
 }
@@ -489,9 +503,59 @@ function stagingJobOn(routerId: number) {
  * configuration (its networks and placement belong to that target); one without a profile uses the configuration's
  * own placement and serves any.
  */
-export function routerServesConfig(router: Pick<RouterRow, 'profile_id'>, configId: number): boolean {
+/** The Holodeck release a Holorouter OVA URL names (holorouter-9.1.1.0868.ova → 9.1.1); null when it names none. */
+export function ovaHolodeckLine(url: string): string | null {
+  const file = decodeURIComponent(url.split(/[?#]/)[0].split('/').pop() ?? '');
+  const m = /(\d+\.\d+\.\d+)(?:\.\d+)*\.ova$/i.exec(file);
+  return m ? holodeckLine(m[1]) : null;
+}
+
+/** A Holodeck release line: the first three parts of its version (9.1.0.20 and 9.1.0.21 are both 9.1.0). */
+export function holodeckLine(version: string | null | undefined): string | null {
+  const parts = (version ?? '').split('.').filter(Boolean);
+  return parts.length >= 3 ? parts.slice(0, 3).map((p) => String(Number(p))).join('.') : version || null;
+}
+
+/** True when a router runs the Holodeck release a configuration was created with (unknown on either side: yes). */
+export function routerMatchesConfigVersion(router: Pick<RouterRow, 'holodeck_version'>, configVersion: string | null | undefined): boolean {
+  if (!configVersion || !router.holodeck_version) return true;
+  return holodeckLine(router.holodeck_version) === holodeckLine(configVersion);
+}
+
+/**
+ * Whether a router may deploy a configuration: its capacity profile (if any) is for that configuration, and it runs
+ * the Holodeck release the configuration was created with (a configuration's files follow its Holodeck's format).
+ */
+/** Why a router can't use a profile: its configuration belongs to another Holodeck release. Null when it can (or unknown). */
+export function profileVersionMismatch(router: Pick<RouterRow, 'name' | 'holodeck_version'>, profile: Pick<ProfileRow, 'name' | 'config_id'>): string | null {
+  const cfg = get<{ name: string; holodeck_version: string | null }>('SELECT name, holodeck_version FROM configs WHERE id = ?', profile.config_id);
+  if (!cfg || routerMatchesConfigVersion(router, cfg.holodeck_version)) return null;
+  return `${router.name} runs Holodeck ${holodeckLine(router.holodeck_version)}, but profile ${profile.name} uses configuration ${cfg.name}, which was created with Holodeck ${holodeckLine(cfg.holodeck_version)}. The router can't deploy it: choose a profile whose configuration was created with Holodeck ${holodeckLine(router.holodeck_version)}.`;
+}
+
+export function routerServesConfig(router: Pick<RouterRow, 'profile_id' | 'holodeck_version'>, configId: number): boolean {
   const profile = routerProfile(router);
-  return !profile || profile.config_id === configId;
+  if (profile && profile.config_id !== configId) return false;
+  const cfg = get<{ holodeck_version: string | null }>('SELECT holodeck_version FROM configs WHERE id = ?', configId);
+  return routerMatchesConfigVersion(router, cfg?.holodeck_version);
+}
+
+/**
+ * VCF versions to offer: what the routers' Holodeck lists in its bom.json (all routers, or those running one
+ * Holodeck release), oldest first; Holodeck's known list when no router has reported yet.
+ */
+export function knownVersions(holodeckVersion?: string | null): string[] {
+  const routers = listRouters().filter((r) => routerMatchesConfigVersion(r, holodeckVersion));
+  const found = new Set<string>();
+  for (const r of routers) for (const v of cachedStaging(r)?.versions ?? []) found.add(v.version);
+  const list = found.size ? [...found] : [...VERSIONS];
+  return list.sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+}
+
+/** The Holodeck versions the usable routers run, newest first (for choosing where a new configuration is created). */
+export function routerHoloDeckVersions(): string[] {
+  const versions = new Set(listRouters().filter((r) => ['ready', 'attention'].includes(r.status) && r.holodeck_version).map((r) => r.holodeck_version!));
+  return [...versions].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
 }
 
 export function eligibleRouters(user: Pick<UserRow, 'role'>, version?: string, configId?: number): RouterRow[] {
@@ -570,6 +634,7 @@ export interface ProfileInput {
   cluster: string;
   resourcePool?: string;
   folder?: string;
+  labFolder?: string;
   datastore: string;
   mgmtNetwork: string;
   trunkA: string;
@@ -581,7 +646,7 @@ export function saveProfile(admin: UserRow, input: ProfileInput, id?: number, ip
   if (input.trunkA === input.mgmtNetwork) throw new HttpError(400, 'The site A trunk must not be the management network.');
   const values = [
     input.name.trim(), input.configId, input.datacenter, input.cluster, input.resourcePool ?? '', input.folder ?? '',
-    input.datastore, input.mgmtNetwork, input.trunkA, input.trunkB,
+    input.datastore, input.mgmtNetwork, input.trunkA, input.trunkB, input.labFolder ?? '',
   ] as const;
   try {
     if (id) {
@@ -591,13 +656,13 @@ export function saveProfile(admin: UserRow, input: ProfileInput, id?: number, ip
       if (before.config_id !== input.configId) run('UPDATE capacity_profiles SET vcenter_thumbprint = NULL WHERE id = ?', id);
       run(
         `UPDATE capacity_profiles SET name = ?, config_id = ?, datacenter = ?, cluster = ?, resource_pool = ?, folder = ?,
-           datastore = ?, mgmt_network = ?, trunk_a = ?, trunk_b = ?, updated_at = ? WHERE id = ?`,
+           datastore = ?, mgmt_network = ?, trunk_a = ?, trunk_b = ?, lab_folder = ?, updated_at = ? WHERE id = ?`,
         ...values, nowIso(), id,
       );
     } else {
       const res = run(
-        `INSERT INTO capacity_profiles (name, config_id, datacenter, cluster, resource_pool, folder, datastore, mgmt_network, trunk_a, trunk_b)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO capacity_profiles (name, config_id, datacenter, cluster, resource_pool, folder, datastore, mgmt_network, trunk_a, trunk_b, lab_folder)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         ...values,
       );
       id = Number(res.lastInsertRowid);
@@ -804,6 +869,17 @@ export function deployRouter(admin: UserRow, input: DeployRouterInput, ip?: stri
   const { profile, cfg } = requireProfile(input.profileId);
   const ova = getSettings().holorouters;
   if (!ova.ovaUrl) throw new HttpError(400, 'Set the Holorouter OVA URL in Settings → Holorouters first.');
+  // A router only serves configurations of its own Holodeck release. The job checks the OVA itself; an OVA file name
+  // that already names another release is refused here, before anything runs.
+  const configLine = holodeckLine(cfg.holodeck_version);
+  const ovaLine = ovaHolodeckLine(ova.ovaUrl);
+  if (configLine && ovaLine && configLine !== ovaLine) {
+    throw new HttpError(
+      409,
+      `The OVA in Settings is a Holodeck ${ovaLine} Holorouter, but profile '${profile.name}' uses configuration '${cfg.name}', which was created with Holodeck ${configLine}. ` +
+        `A router only serves configurations of its own release: choose a profile whose configuration was created with Holodeck ${ovaLine}, or create one.`,
+    );
+  }
   // An appliance is only deployed when its authenticity can be established: an approved SHA-256, or
   // (unless the admin requires a digest) verified HTTPS. And only into a vCenter whose certificate was approved.
   if (!ova.ovaSha256 && (ova.ovaUrl.startsWith('http://') || ova.requireOvaDigest)) {
@@ -879,6 +955,7 @@ export function deployRouter(admin: UserRow, input: DeployRouterInput, ip?: stri
           VCenterSha1: vcCert.sha1,
           ...(strict ? { StrictTrust: true } : {}),
           ...(!strict && ova.strictVcenterTrust && isVcenter ? { StrictTrustNote: vcCert.caPem ? 'name' : 'reapprove' } : {}),
+          ...(configLine ? { ConfigHolodeckLine: configLine } : {}),
           VMName: input.vmName,
           Datacenter: profile.datacenter,
           Cluster: profile.cluster,
@@ -1032,6 +1109,9 @@ onJobComplete('router-check', (job, result, ok) => {
   const insp = result.inspect as Inspection;
   run('UPDATE holorouters SET inspection = ?, holodeck_version = ?, last_seen_at = ?, error = NULL WHERE id = ?',
     JSON.stringify(insp), insp.holodeckVersion ?? null, nowIso(), router.id);
+  // A router imported by hostname has no management address on record until its check reports eth0's.
+  const eth0 = insp.nics?.find((n) => n.name === 'eth0')?.ip?.split('/')[0];
+  if (!router.mgmt_ip && eth0 && /^\d+\.\d+\.\d+\.\d+$/.test(eth0)) run('UPDATE holorouters SET mgmt_ip = ? WHERE id = ? AND mgmt_ip IS NULL', eth0, router.id);
   const { blockers } = evaluate(getRouter(router.id)!, forImport);
   // A router that fails its onboarding checks stays 'onboarding', so a re-check applies the same checks
   // (moving it to 'attention' would let the next check skip them).
@@ -1120,6 +1200,88 @@ export async function unstageVersion(admin: UserRow, router: RouterRow, version:
   audit(admin.id, 'holorouter.unstage', `holorouter:${router.id}`, { version }, ip);
   return refreshRouterStaging(getRouter(router.id)!, (cmd) => sshRun(router, cmd, 30_000));
 }
+
+// ---------------------------------------------------------------------------
+// Reset
+// ---------------------------------------------------------------------------
+
+/**
+ * Holodeck's Reset-HoloRouter and a cleared deployment state (HP-ResetRouter) on a router without a lab: removes the services
+ * and lab networks Holodeck set up and reboots the router. A second job then waits in the portal for the router and
+ * its webtop to come back, and a router check follows.
+ */
+/**
+ * Whether the router holds a Holodeck configuration, which Reset-HoloRouter works from. Holodeck writes it with a router's
+ * first lab; a router fresh from the OVA has none and nothing to reset. Known from the last router check, or from a lab
+ * the portal has deployed there (lab jobs don't run a router check, so the check may predate it). Unknown (never checked)
+ * counts as yes: the job checks again on the router.
+ */
+export function hasHolodeckConfig(router: RouterRow): boolean {
+  const insp = parseJson<Inspection | null>(router.inspection, null);
+  if (!insp || !Array.isArray(insp.configs)) return true;
+  if (insp.configs.some((c) => /-site-a\.json$/.test(c.file))) return true;
+  return Boolean(get<{ id: number }>('SELECT id FROM labs WHERE holorouter_id = ? LIMIT 1', router.id));
+}
+
+export function resetRouter(admin: UserRow, router: RouterRow, ip?: string) {
+  if (!['ready', 'attention', 'onboarding'].includes(router.status)) throw new HttpError(409, `The router is ${router.status}.`);
+  if (isPortalHost(router)) throw new HttpError(409, 'This router also runs the portal; resetting it would reboot the portal with it.');
+  if (!hasHolodeckConfig(router)) {
+    throw new HttpError(409, 'Holodeck has not configured this router yet (it has had no lab), so there is nothing to reset.');
+  }
+  assertRemovable(router);
+  const job = createJob({
+    type: 'router-reset',
+    routerId: router.id,
+    userId: admin.id,
+    exclusive: true,
+    // Holodeck's own code, run as an interactive session would (errors it doesn't stop on are reported only).
+    steps: [{ title: `Reset Holodeck on ${router.name} (Reset-HoloRouter)`, command: 'HP-ResetRouter', capture: 'reset', errorAction: 'Continue' }],
+    display: { routerId: router.id, router: router.name, wasOnboarding: router.status === 'onboarding' },
+  });
+  run("UPDATE holorouters SET status = 'resetting', error = NULL, last_job_id = ? WHERE id = ?", job.id, router.id);
+  audit(admin.id, 'holorouter.reset', `holorouter:${router.id}`, { name: router.name, address: router.address }, ip);
+  return job;
+}
+
+function wasOnboarding(job: JobRow): boolean {
+  return parseJson<{ wasOnboarding?: boolean }>(job.params, {}).wasOnboarding === true;
+}
+
+onJobComplete('router-reset', (job, result, ok) => {
+  const router = getRouter(routerIdOf(job) ?? 0);
+  if (!router) return;
+  const bootId = (result.reset as { bootId?: string } | undefined)?.bootId;
+  if (!ok || !bootId) {
+    run('UPDATE holorouters SET status = ?, error = ? WHERE id = ?', wasOnboarding(job) ? 'onboarding' : 'attention', job.error ?? 'The reset failed', router.id);
+    if (job.user_id) notify(job.user_id, { level: 'error', title: `Resetting ${router.name} failed`, message: `${job.error ?? ''} The router may be partly reset; a router check follows.` });
+    checkRouter(job.user_id, getRouter(router.id)!);
+    return;
+  }
+  const wait = createJob({
+    type: 'router-reset-wait',
+    userId: job.user_id,
+    exclusive: false,
+    steps: [{ title: `Wait for ${router.name} to reboot and its webtop to start`, command: 'HP-WaitRouterReset', params: { Address: router.address, BootId: bootId } }],
+    display: { routerId: router.id, router: router.name, wasOnboarding: wasOnboarding(job) },
+  });
+  run('UPDATE holorouters SET last_job_id = ? WHERE id = ?', wait.id, router.id);
+});
+
+onJobComplete('router-reset-wait', (job, _result, ok) => {
+  const router = getRouter(routerIdOf(job) ?? 0);
+  if (!router) return;
+  // The check decides between ready and attention (an imported router that was reset is checked for import again).
+  run('UPDATE holorouters SET status = ?, error = ? WHERE id = ?', wasOnboarding(job) ? 'onboarding' : 'attention', ok ? null : job.error ?? 'The router did not come back', router.id);
+  if (ok) run('UPDATE holorouters SET last_seen_at = ? WHERE id = ?', nowIso(), router.id);
+  checkRouter(job.user_id, getRouter(router.id)!);
+  void syncWebtopFirewall(getRouter(router.id)!);
+  if (job.user_id) {
+    notify(job.user_id, ok
+      ? { level: 'success', title: `${router.name} was reset`, message: 'Holodeck sets up its services and lab networks again with the next lab. A router check is running.' }
+      : { level: 'error', title: `${router.name} did not come back after its reset`, message: job.error ?? '' });
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Detach / delete

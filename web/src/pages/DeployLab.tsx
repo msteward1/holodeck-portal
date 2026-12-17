@@ -69,6 +69,7 @@ export function DeployLab() {
   const [busy, setBusy] = useState(false);
   // Whether the user picked the depot type: until then it follows what the configuration is set up for.
   const [depotChosen, setDepotChosen] = useState(false);
+  const [versionChosen, setVersionChosen] = useState(false);
 
   const allFields = meta?.deployFields ?? [];
   const isAdmin = user?.role === 'admin';
@@ -86,6 +87,7 @@ export function DeployLab() {
     const d = cfg.defaults as Record<string, unknown>;
     setOpts({ ...fieldDefaults(allFields), ...d });
     setDepotChosen(false);
+    setVersionChosen(false);
     if (typeof d.mode === 'string') setMode(d.mode as DeployMode);
     if (typeof d.version === 'string') setVersion(d.version);
     else if (cfg.version) setVersion(cfg.version);
@@ -93,6 +95,13 @@ export function DeployLab() {
   useEffect(() => {
     if (meta) setLeaseDays(meta.lease.defaultDays);
   }, [meta]);
+  // Default to the newest version a free Holorouter for this configuration can deploy.
+  useEffect(() => {
+    const avail = preflight?.versionAvailability;
+    if (!avail || versionChosen || avail[version]) return;
+    const newest = Object.keys(avail).filter((v) => avail[v]).at(-1);
+    if (newest) setVersion(newest);
+  }, [preflight, versionChosen, version]);
   // Default to a depot type the configuration is set up for.
   useEffect(() => {
     const avail = preflight?.depotAvailability;
@@ -228,8 +237,15 @@ export function DeployLab() {
             </div>
             <div className="mt-4 max-w-xs">
               <Field label="Version" help="-Version">
-                <select className="input" value={version} onChange={(e) => setVersion(e.target.value)}>
-                  {meta.versions.map((v) => {
+                <select
+                  className="input"
+                  value={version}
+                  onChange={(e) => {
+                    setVersion(e.target.value);
+                    setVersionChosen(true);
+                  }}
+                >
+                  {(preflight?.versionAvailability ? Object.keys(preflight.versionAvailability) : meta.versions).map((v) => {
                     const unavailable = preflight?.versionAvailability && !preflight.versionAvailability[v];
                     return (
                       <option key={v} value={v} disabled={unavailable && v !== version}>

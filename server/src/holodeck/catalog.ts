@@ -5,7 +5,13 @@
  */
 import { z } from 'zod';
 
-export const VERSIONS = ['5.2', '5.2.1', '5.2.2', '5.2.3', '5.2.4', '9.0.0.0', '9.0.1.0', '9.0.2.0', '9.1.0.0'] as const;
+/**
+ * VCF versions Holodeck is known to deploy, used until the routers' own lists are known: each router's Holodeck
+ * lists what it supports in its bom.json (see knownVersions in holorouters.ts), which wins over this list.
+ */
+export const VERSIONS = ['5.2', '5.2.1', '5.2.2', '5.2.3', '5.2.4', '9.0.0.0', '9.0.1.0', '9.0.2.0', '9.1.0.0', '9.1.1.0'] as const;
+/** A VCF version as Holodeck writes it (5.2, 9.1.0.0); whether a router can deploy it is decided by its staging. */
+export const versionSchema = z.string().regex(/^\d+\.\d+(\.\d+){0,2}$/, 'Not a VCF version');
 export const MODES = ['VVF', 'ManagementOnly', 'FullStack'] as const;
 export type DeployMode = (typeof MODES)[number];
 
@@ -90,7 +96,7 @@ const supervisor = z.enum(['', 'Centralized', 'Distributed']).optional();
 
 export const deployOptionsSchema = z.object({
   mode: z.enum(MODES),
-  version: z.enum(VERSIONS),
+  version: versionSchema,
   vSANMode: z.enum(['OSA', 'ESA']).optional(),
   WorkloadDomainType: z.enum(['SharedSSO', 'IsolatedSSO']).optional(),
   NsxEdgeClusterMgmtDomain: z.boolean().optional(),

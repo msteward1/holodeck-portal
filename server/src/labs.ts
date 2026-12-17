@@ -13,13 +13,13 @@ import {
   normalizeDeployOptions,
   usesSharedRoutedNetworks,
   isV9,
-  VERSIONS,
   type DeployOptions,
 } from './holodeck/catalog.js';
 import { ACTIVE_JOB_STATUSES, cancelJob, createJob, onJobComplete, onJobStart, type JobRow, type JobStep } from './holodeck/jobs.js';
-import { getRouter, knownManagementNetworks, listRouters, pickRouter, routerProfile, routerServesConfig, usableRouterCount, webtopCredential, webtopUrl, type RouterRow } from './holorouters.js';
+import { getRouter, holodeckLine, knownManagementNetworks, knownVersions, listRouters, pickRouter, profileView, routerProfile, routerServesConfig, usableRouterCount, webtopCredential, webtopUrl, type RouterRow } from './holorouters.js';
 import { hasVersion } from './staging.js';
 import { readHoloConfig } from './holodeck/files.js';
+import { resumeRisk } from './holodeck/resume.js';
 import { configFilesForSync } from './holodeck/configstore.js';
 import { dropWebtopSessions, effectiveWebtopMode } from './webtop-gateway.js';
 import fs from 'node:fs';
@@ -64,6 +64,8 @@ export interface ConfigRow {
   defaults: string;
   placement: string;
   depot_secret: string | null;
+  /** The Holodeck version the configuration was created with; null = not known (any router). */
+  holodeck_version: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -221,8 +223,8 @@ export function holodeckEnv(cfg: ConfigRow, lab?: Pick<LabRow, 'holorouter_id'>)
   // nested hosts use). A router without a profile uses the configuration's own placement.
   const router = lab ? labRouter(lab) : undefined;
   const profile = router ? routerProfile(router) : undefined;
-  const placement: Placement = profile
-    ? { cluster: profile.cluster, datastore: profile.datastore, resourcePool: profile.resource_pool, portGroup: profile.trunk_a }
+  const placement: Placement & { labFolder?: string } = profile
+    ? { cluster: profile.cluster, datastore: profile.datastore, resourcePool: profile.resource_pool, portGroup: profile.trunk_a, labFolder: profile.lab_folder }
     : parseJson<Placement>(cfg.placement, {});
   const target = readHoloConfig(cfg.config_id, 'a').target;
   const env: Record<string, string> = {
@@ -247,6 +249,8 @@ export function holodeckEnv(cfg: ConfigRow, lab?: Pick<LabRow, 'holorouter_id'>)
   if (target.apiType !== 'HostAgent') {
     set('cluster_name', placement.cluster || target.cluster);
     set('resource_pool_name', placement.resourcePool || target.resourcePool);
+    // Holodeck 9.1.1 and later; unset = the datacenter's root VM folder. Older Holodeck ignores it.
+    set('vm_folder_name', placement.labFolder);
   }
   set('datastore_name', placement.datastore || target.datastore);
   set('trunk_port_group_name', placement.portGroup || target.portGroup);
@@ -266,12 +270,47 @@ const importStep = (cfg: ConfigRow, site: string): JobStep => ({
  * and starts Holodeck's sticky deployment flags (isVVF, isProvisionOnly, ...) from false, so nothing carries over from
  * an earlier lab; a retry keeps both, because Holodeck resumes from its state file.
  */
-export function syncSteps(cfg: Pick<ConfigRow, 'config_id'>, router: RouterRow | undefined, opts: { newDeployment?: boolean } = {}): JobStep[] {
+/**
+ * Holodeck 9.1.1 looks up the target's cluster by name before building nested ESX hosts, even on a standalone ESXi
+ * host, where the name is empty and the lookup fails. For those targets the router's config gets the host's name as
+ * its cluster (the lookup then finds nothing and Holodeck places on the host as 9.1.0 did).
+ */
+export function standaloneClusterName(cfg: Pick<ConfigRow, 'config_id'>, router: RouterRow): string | null {
+  const line = holodeckLine(router.holodeck_version);
+  if (!line || line.split('.').map(Number).reduce((d, n, i) => d || n - [9, 1, 1][i], 0) < 0) return null;
+  const target = readHoloConfig(cfg.config_id, 'a').target;
+  const profile = routerProfile(router);
+  const inventory = profile ? profileView(profile).targetType : null;
+  if (target.apiType !== 'HostAgent' && inventory !== 'esxi') return null;
+  return target.hostname || profile?.cluster || null;
+}
+
+/**
+ * The cluster lookup above reports "not found" for a standalone host; run by hand Holodeck carries on, but the job's
+ * 'Stop' preference reaches Holodeck's code and makes it fatal, so those deployments run with PowerShell's default.
+ */
+function holodeckErrors(cfg: Pick<ConfigRow, 'config_id'>, router: RouterRow | undefined): Pick<JobStep, 'errorAction'> {
+  return router && standaloneClusterName(cfg, router) ? { errorAction: 'Continue' } : {};
+}
+
+export function syncSteps(
+  cfg: Pick<ConfigRow, 'config_id'>,
+  router: RouterRow | undefined,
+  opts: { newDeployment?: boolean; resume?: { site: 'a' | 'b'; version: string } } = {},
+): JobStep[] {
   if (!router) return [];
   const files = configFilesForSync(cfg.config_id);
   if (!files.a) throw new HttpError(409, `The portal has no Holodeck configuration files for '${cfg.config_id}'.`);
   const params: Record<string, unknown> = { ConfigID: cfg.config_id, Files: files };
   if (opts.newDeployment) params.NewDeployment = true;
+  // A resume continues the router's own deployment: HP-SyncConfig keeps what Holodeck wrote there while deploying
+  // (host thumbprints, specs, flags) and sets the lab's VCF version, which Holodeck's skipped precheck records.
+  if (opts.resume) {
+    params.Resume = true;
+    if (opts.resume.version) Object.assign(params, { DeployVersion: opts.resume.version, DeploySite: opts.resume.site });
+  }
+  const standalone = standaloneClusterName(cfg, router);
+  if (standalone) params.StandaloneCluster = standalone;
   return [{ title: `Copy Holodeck config ${cfg.config_id} to ${router.name}`, command: 'HP-SyncConfig', params, redact: ['Files'] }];
 }
 
@@ -351,7 +390,7 @@ export function deployPreflight(user: UserRow, cfg: ConfigRow | undefined, optio
   const active = activeLabCount();
   if (active >= capacity) problems.push(`All lab capacity is in use (${active} of ${capacity}).`);
   else if (routerId && !pickRouter(user, routerId)) problems.push('That Holorouter is not available (busy, unhealthy or reserved for administrators).');
-  else if (cfg && routerId && !routerServesConfig(getRouter(routerId)!, cfg.id)) problems.push(`That Holorouter belongs to another configuration (its capacity profile is for a different target).`);
+  else if (cfg && routerId && !routerServesConfig(getRouter(routerId)!, cfg.id)) problems.push(routerMismatch(getRouter(routerId)!, cfg));
   else if (cfg && !pickRouter(user, routerId, undefined, cfg.id)) problems.push(noRouterForConfig(cfg));
   else if (!cfg && !pickRouter(user)) problems.push('No Holorouter is free for a new lab.');
   else if (options?.version && !pickRouter(user, routerId, options.version, cfg?.id)) problems.push(versionProblem(user, options.version, routerId));
@@ -360,12 +399,22 @@ export function deployPreflight(user: UserRow, cfg: ConfigRow | undefined, optio
   return problems;
 }
 
+/** Why a chosen router can't deploy this configuration: its profile is for another one, or it runs another Holodeck. */
+function routerMismatch(router: RouterRow, cfg: ConfigRow): string {
+  const profile = routerProfile(router);
+  if (profile && profile.config_id !== cfg.id) return 'That Holorouter belongs to another configuration (its capacity profile is for a different target).';
+  return `That Holorouter runs Holodeck ${holodeckLine(router.holodeck_version)}; ${cfg.name} was created with Holodeck ${holodeckLine(cfg.holodeck_version)}.`;
+}
+
 /** Why no router can take a lab of this configuration: none is mapped to it, or all of them are busy. */
 function noRouterForConfig(cfg: ConfigRow): string {
   const mapped = listRouters().filter((r) => routerServesConfig(r, cfg.id));
-  return mapped.length
-    ? `Every Holorouter for ${cfg.name} is in use (${mapped.map((r) => r.name).join(', ')}). Try again when one is free.`
-    : `No Holorouter serves ${cfg.name}. An administrator needs to add one with a capacity profile for this configuration.`;
+  if (mapped.length) return `Every Holorouter for ${cfg.name} is in use (${mapped.map((r) => r.name).join(', ')}). Try again when one is free.`;
+  const profiled = listRouters().filter((r) => !routerProfile(r) || routerProfile(r)!.config_id === cfg.id);
+  if (profiled.length && cfg.holodeck_version) {
+    return `No Holorouter runs Holodeck ${holodeckLine(cfg.holodeck_version)}, which ${cfg.name} was created with. Create a new configuration for this target with the Holodeck your routers run, or add a router with Holodeck ${holodeckLine(cfg.holodeck_version)}.`;
+  }
+  return `No Holorouter serves ${cfg.name}. An administrator needs to add one with a capacity profile for this configuration.`;
 }
 
 /** Why no free router can deploy this version (its installation files are not staged). */
@@ -385,7 +434,7 @@ function versionProblem(user: UserRow, version: string, routerId?: number): stri
 /** Version availability for the deploy form: a version is usable if some free router has its files. */
 export function versionAvailability(user: UserRow, routerId?: number, configId?: number) {
   return Object.fromEntries(
-    VERSIONS.map((v) => [v, Boolean(pickRouter(user, routerId, v, configId))]),
+    knownVersions(configId ? getConfig(configId)?.holodeck_version : undefined).map((v) => [v, Boolean(pickRouter(user, routerId, v, configId))]),
   ) as Record<string, boolean>;
 }
 
@@ -457,7 +506,7 @@ export function deployLab(user: UserRow, req: DeployRequest, ip?: string): LabRo
     steps: [
       ...syncSteps(cfg!, router, { newDeployment: true }),
       importStep(cfg!, site.site),
-      { title: `Deploy ${options.mode} ${options.version} as instance ${lab.instance_id}`, command: 'New-HoloDeckInstance', params },
+      { title: `Deploy ${options.mode} ${options.version} as instance ${lab.instance_id}`, command: 'New-HoloDeckInstance', params, ...holodeckErrors(cfg!, router) },
       importStep(cfg!, site.site),
       { title: 'Verify deployment', command: 'HP-AssertDeployed', params: { Site: site.site } },
       ...snapshotSteps(lab),
@@ -470,9 +519,11 @@ export function deployLab(user: UserRow, req: DeployRequest, ip?: string): LabRo
 }
 
 /** Re-runs a failed deployment; Holodeck resumes from its state file. */
-export function retryDeploy(user: UserRow, lab: LabRow, ip?: string) {
+export function retryDeploy(user: UserRow, lab: LabRow, ip?: string, opts: { confirmRisk?: boolean } = {}) {
   if (lab.status !== 'failed') throw new HttpError(409, 'Only failed deployments can be retried');
   assertIdle(lab);
+  const risk = resumeRisk(lab);
+  if (risk && !opts.confirmRisk) throw new HttpError(409, `${risk.message} To resume anyway, confirm the warning.`);
   const cfg = getConfig(lab.config_id)!;
   const options = parseJson<DeployOptions>(lab.options, {} as DeployOptions);
   const depot = depotProblem(cfg, options.DepotType, options.version, Boolean(options.ProvisionOnly));
@@ -486,9 +537,14 @@ export function retryDeploy(user: UserRow, lab: LabRow, ip?: string) {
     userId: user.id,
     env: deployEnv(cfg, lab, options),
     steps: [
-      ...syncSteps(cfg, labRouter(lab)),
+      ...syncSteps(cfg, labRouter(lab), { resume: { site: site.site, version: options.version } }),
       importStep(cfg, site.site),
-      { title: `Resume deployment of ${lab.instance_id}`, command: 'New-HoloDeckInstance', params: buildNewInstanceParams(options, lab.instance_id, site) },
+      {
+        title: `Resume deployment of ${lab.instance_id}`,
+        command: 'New-HoloDeckInstance',
+        params: buildNewInstanceParams(options, lab.instance_id, site),
+        ...holodeckErrors(cfg, labRouter(lab)),
+      },
       importStep(cfg, site.site),
       { title: 'Verify deployment', command: 'HP-AssertDeployed', params: { Site: site.site } },
       ...snapshotSteps(lab),
@@ -496,7 +552,7 @@ export function retryDeploy(user: UserRow, lab: LabRow, ip?: string) {
     display: { lab: lab.name, instanceId: lab.instance_id, retry: true },
   });
   run("UPDATE labs SET status = 'queued', error = NULL, last_job_id = ? WHERE id = ?", job.id, lab.id);
-  audit(user.id, 'lab.retry', `lab:${lab.id}`, null, ip);
+  audit(user.id, 'lab.retry', `lab:${lab.id}`, risk ? { confirmedRisk: risk.stage } : null, ip);
   return job;
 }
 
@@ -909,6 +965,7 @@ export function labView(lab: LabRow, opts: { detail?: boolean } = {}) {
     removedAt: lab.removed_at,
     activeJob: job ? { id: job.id, type: job.type, status: job.status, startedAt: job.started_at } : null,
     lastJobId: lab.last_job_id,
+    resumeRisk: resumeRisk(lab),
     hasCredentials: Boolean(lab.credentials_enc),
     links: consoleLinks(endpoints, lab.mode, nodes),
     holorouter: routerSummary(lab),

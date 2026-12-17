@@ -49,7 +49,9 @@ try {
         }
         HP-EchoCommand $command $params $step.redact
 
-        $output = & $command @params
+        # Per step, PowerShell's default (an interactive Holodeck session's): errors Holodeck doesn't stop on are reported only.
+        $ErrorActionPreference = if ($step.errorAction -eq 'Continue') { 'Continue' } else { 'Stop' }
+        try { $output = & $command @params } finally { $ErrorActionPreference = 'Stop' }
         if ($step.capture) {
             $results[$step.capture] = $output
         } elseif ($null -ne $output) {

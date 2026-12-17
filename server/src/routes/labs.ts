@@ -192,7 +192,10 @@ export async function labRoutes(app: FastifyInstance) {
 
   app.post('/api/labs/:id/refresh', async (req) => ({ job: jobView(refreshLab(requireUser(req), labFor(req), req.ip)) }));
 
-  app.post('/api/labs/:id/retry', async (req) => ({ job: jobView(retryDeploy(requireUser(req), labFor(req), req.ip)) }));
+  app.post('/api/labs/:id/retry', async (req) => {
+    const { confirmRisk } = z.object({ confirmRisk: z.boolean().default(false) }).parse(req.body ?? {});
+    return { job: jobView(retryDeploy(requireUser(req), labFor(req), req.ip, { confirmRisk })) };
+  });
 
   app.post('/api/labs/:id/day2', async (req) => {
     const body = z.object({ action: z.string(), values: z.record(z.string(), z.unknown()).default({}) }).parse(req.body);

@@ -15,11 +15,11 @@ $global:HP_AllowedCommands = @(
     # Maintenance
     'Reset-HoloDeckState', 'Export-ErrorDiagnostics',
     # Portal helpers (below)
-    'HP-ImportConfig', 'HP-UseTarget', 'HP-ListConfigs', 'HP-NewConfig', 'HP-ExportConfig', 'HP-Snapshot', 'HP-AssertDeployed',
+    'HP-ImportConfig', 'HP-SetTargetCredentials', 'HP-UseTarget', 'HP-ListConfigs', 'HP-NewConfig', 'HP-ExportConfig', 'HP-Snapshot', 'HP-AssertDeployed',
     'HP-PowerState', 'HP-ForcePowerOff', 'HP-RemoveLeftoverVMs', 'HP-AssertRemoved', 'HP-ConfigSummary', 'HP-ClearInstanceBinding',
     'HP-RouterOnboard', 'HP-RouterOffboard', 'HP-RouterInspect', 'HP-SyncConfig', 'HP-VCenterInventory',
     'HP-DeployRouter', 'HP-FetchOva', 'HP-WaitRouterReady', 'HP-ConfirmRouterHostKey', 'HP-OnboardDeployedRouter', 'HP-RenewHostKey', 'HP-DeleteRouterVM', 'HP-StageFiles',
-    'HP-StopExtraVMs', 'HP-StartExtraVMs', 'HP-SuspendLab'
+    'HP-StopExtraVMs', 'HP-StartExtraVMs', 'HP-SuspendLab', 'HP-ResetRouter', 'HP-WaitRouterReset'
 )
 
 function global:Read-Host {
@@ -123,6 +123,30 @@ function HP-ImportConfig {
     Write-Host "Imported Holodeck config $ConfigID for site $Site"
 }
 
+function HP-SetTargetCredentials {
+    # Changes a configuration's target host and credentials in both site files, as Set-HoloDeckConfig -TargetHost
+    # -Username -Password does. Holodeck's own -ConfigID path looks for <id>.json, which split (site-a/site-b)
+    # configurations never have, and it writes the new password to its console and log file.
+    param(
+        [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9]+$')][string]$ConfigID,
+        [Parameter(Mandatory)][string]$TargetHost,
+        [Parameter(Mandatory)][string]$Username,
+        [Parameter(Mandatory)][string]$Password
+    )
+    $changed = 0
+    foreach ($site in 'a', 'b') {
+        $path = "/holodeck-runtime/config/$ConfigID-site-$site.json"
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        $c = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        $c.target | ForEach-Object { $_.hostname = $TargetHost; $_.username = $Username; $_.password = $Password }
+        $c | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $path
+        $changed++
+        if ($site -eq 'a') { $Global:config = $c }
+    }
+    if (-not $changed) { throw "Holodeck configuration '$ConfigID' was not found on this router." }
+    Write-Host "Target set to $TargetHost as $Username for Holodeck config $ConfigID ($changed site files)"
+}
+
 function HP-UseTarget {
     <#
       Portal-side jobs (no Holodeck installed): loads the portal's copy of a Holodeck configuration, handed over in
@@ -213,7 +237,9 @@ function HP-ConfigSummary {
         Target         = [ordered]@{
             hostname = $c.Target.hostname; username = $c.Target.username; apiType = $c.Target.targetHostApiType
             datacenter = $c.Target.datacenter; cluster = $c.Target.cluster; resourcePool = $c.Target.resourcePool
-            datastore = $c.Target.'datastore-a'; portGroup = $c.Target.'networkPortGroup-a'
+            datastore = $c.Target.'datastore-a'
+            # A name up to Holodeck 9.1.0; from 9.1.1 an object (PortGroupName, VirtualSwitch, SwitchType, MoRef).
+            portGroup = $(if ($c.Target.'networkPortGroup-a' -is [string]) { $c.Target.'networkPortGroup-a' } else { $c.Target.'networkPortGroup-a'.PortGroupName })
         }
         Version        = $s.version
         Domain         = $s.domain
@@ -633,12 +659,24 @@ function HP-SyncConfig {
         # New deployments: forget the router's precheck result so Holodeck runs its prechecks again and picks the
         # placement this router's capacity profile gives now (datastore, port group, cluster, resource pool), and
         # start every deployment flag from false.
-        [switch]$NewDeployment
+        [switch]$NewDeployment,
+        # Standalone ESXi targets on Holodeck 9.1.1: New-HoloDeckESXi calls Get-Cluster -Name <target cluster> for every
+        # target, which fails on an empty name. Any name gets past it (no cluster is found, so Holodeck places on the
+        # host as before); the portal sends the target's host name. A standalone host has no real cluster, so this
+        # replaces whatever the router's file holds.
+        [string]$StandaloneCluster,
+        # A resumed deployment continues what Holodeck already did on this router, and Holodeck reads back what it wrote
+        # into the router's file while deploying (host thumbprints, generated specs, flags, depot answers): the
+        # router's holodeck-sddc sections are kept whole. -DeployVersion is the lab's VCF version for its site, which
+        # Holodeck's precheck writes there (a resume skips the precheck); it repairs files an earlier sync overwrote.
+        [switch]$Resume,
+        [string]$DeployVersion,
+        [ValidateSet('a', 'b')][string]$DeploySite = 'a'
     )
     # Holodeck's prechecks write these target fields (Set-HoloDeckConfig), and later steps, day-2 actions included,
     # read them without running the prechecks again. They describe where THIS router placed its labs, so they are
     # router state like the precheck flags: the router's own values win over the portal's copy.
-    $placementFields = 'datacenter', 'cluster', 'resourcePool', 'datastore-a', 'datastore-b', 'networkPortGroup-a', 'networkPortGroup-b', 'targetHostApiType', 'isDeprecatedCPU'
+    $placementFields = 'datacenter', 'cluster', 'resourcePool', 'datastore-a', 'datastore-b', 'networkPortGroup-a', 'networkPortGroup-b', 'targetHostApiType', 'isDeprecatedCPU', 'vmFolder'
     # Set-HoloDeckConfig sets these per site from New-HoloDeckInstance's switches and nothing resets them.
     $deploymentFlags = 'isManagementOnly', 'isVVF', 'isProvisionOnly', 'isNsxEdgeClusterMgmtDomain', 'isNsxEdgeClusterWkldDomain',
         'isVnaClustersMgmtDomain', 'isVnaClustersWkldDomain', 'isVcfAutomationDeployment', 'isSupervisorMgmtDomainDeployment',
@@ -666,10 +704,15 @@ function HP-SyncConfig {
         if ($existing -and $existing.target -and $c.target) {
             foreach ($k in $placementFields) {
                 $own = $existing.target.PSObject.Properties[$k]
-                if ($own -and $null -ne $own.Value -and "$($own.Value)" -ne '') {
+                # Port groups are objects from Holodeck 9.1.1 on: empty when they name no port group.
+                $value = if ($own -and $own.Value -is [psobject] -and $own.Value.PSObject.Properties['PortGroupName']) { $own.Value.PortGroupName } elseif ($own) { $own.Value } else { $null }
+                if ($null -ne $value -and "$value" -ne '') {
                     $c.target | Add-Member -NotePropertyName $k -NotePropertyValue $own.Value -Force
                 }
             }
+        }
+        if ($StandaloneCluster -and $c.target) {
+            $c.target | Add-Member -NotePropertyName cluster -NotePropertyValue $StandaloneCluster -Force
         }
         $sddc = $c.'holodeck-sddc'
         if ($sddc) {
@@ -677,6 +720,18 @@ function HP-SyncConfig {
                 $section = $sddc.$siteKey
                 if ($section -isnot [psobject]) { continue }
                 $ownSection = if ($existing -and $existing.'holodeck-sddc') { $existing.'holodeck-sddc'.$siteKey } else { $null }
+                if ($Resume -and $ownSection -is [psobject]) {
+                    $sddc | Add-Member -NotePropertyName $siteKey -NotePropertyValue $ownSection -Force
+                    if ($DeployVersion -and $siteKey -eq "Site-$DeploySite") { $ownSection | Add-Member -NotePropertyName version -NotePropertyValue $DeployVersion -Force }
+                    continue
+                }
+                # The VCF version is router state too (the precheck sets it from -Version; the portal's copy has
+                # Holodeck's template default). A new deployment's precheck sets it again.
+                if ($DeployVersion -and $siteKey -eq "Site-$DeploySite") {
+                    $section | Add-Member -NotePropertyName version -NotePropertyValue $DeployVersion -Force
+                } elseif (-not $NewDeployment -and $ownSection -and $ownSection.PSObject.Properties['version'] -and $ownSection.version) {
+                    $section | Add-Member -NotePropertyName version -NotePropertyValue $ownSection.version -Force
+                }
                 foreach ($k in $deploymentFlags) {
                     if ($NewDeployment) {
                         $section | Add-Member -NotePropertyName $k -NotePropertyValue $false -Force
@@ -846,7 +901,10 @@ function HP-DeployRouter {
         # Why strict checking isn't used although enabled: 'reapprove' (approval predates it) or 'name'.
         [string]$StrictTrustNote,
         # Validate the OVA against the target (auth, placement, networks) without deploying.
-        [switch]$VerifyOnly
+        [switch]$VerifyOnly,
+        # Holodeck release (e.g. 9.1.0) the capacity profile's configuration was created with; a router only serves
+        # configurations of its own release, so an OVA of another release is refused before anything is deployed.
+        [string]$ConfigHolodeckLine
     )
     $password = $env:HP_ROUTER_PASSWORD
     if (-not $password) { throw 'No root password was provided for the Holorouter.' }
@@ -854,17 +912,24 @@ function HP-DeployRouter {
     if (-not (Test-Path $source)) { throw "The OVA has not been downloaded ($source missing); the download step must run first." }
     if ($OvaSha256) { HP-AssertSha256 -Path $source -Expected $OvaSha256 }
     elseif ($OvaUrl -notlike 'https://*') { throw 'An OVA from a plain HTTP URL is only deployed with an approved SHA-256.' }
+    if ($ConfigHolodeckLine) {
+        $ovaLine = HP-OvaHolodeckLine $source
+        if ($ovaLine -and $ovaLine -ne $ConfigHolodeckLine) {
+            throw "This OVA is a Holodeck $ovaLine Holorouter, but the capacity profile's configuration was created with Holodeck $ConfigHolodeckLine, and a router only serves configurations of its own release. Choose a profile whose configuration was created with Holodeck $ovaLine (or create one). Nothing was deployed."
+        }
+        if ($ovaLine) { Write-Host "The OVA is a Holodeck $ovaLine Holorouter, the release of the profile's configuration" }
+    }
     if (-not $VCenterSha256 -or -not $VCenterSha1) {
-        throw 'No vCenter certificate is approved for this capacity profile, so the connection to vCenter could not be verified. Approve it in Holorouters -> Capacity profiles. Nothing was deployed.'
+        throw 'No vCenter or ESXi host certificate is approved for this capacity profile, so the connection to the target could not be verified. Approve it in Holorouters -> Capacity profiles. Nothing was deployed.'
     }
     $vcHost = "$($Global:config.Target.hostname)"
     if ($VCenterSha256) {
-        if (-not $vcHost) { throw 'The configuration has no vCenter hostname to check the certificate of.' }
+        if (-not $vcHost) { throw 'The configuration has no vCenter or ESXi hostname to check the certificate of.' }
         $live = HP-TlsThumbprint -HostName $vcHost
         if ($live.sha256 -ne $VCenterSha256.ToUpper()) {
             throw "The certificate of $vcHost has changed (now SHA-256 $($live.sha256); approved $VCenterSha256). Nothing was deployed. If the change is expected, approve the new certificate in the capacity profile."
         }
-        Write-Host "vCenter $vcHost presents the approved certificate (SHA-256 $($live.sha256))" -ForegroundColor Green
+        Write-Host "$vcHost presents the approved certificate (SHA-256 $($live.sha256))" -ForegroundColor Green
     }
     if ($StrictTrust) {
         HP-ConnectTargetStrict
@@ -929,9 +994,13 @@ function HP-DeployRouter {
         return @{ verified = $true }
     }
     try {
-        $vm = Import-VApp @import
+        $vm = if ($standalone) {
+            HP-ImportOvaStandalone -Source $source -VMHost $vmhost -Datastore $ds -Name $VMName -Networks $nets -HostSha256 $VCenterSha256
+        } else {
+            Import-VApp @import
+        }
     } catch {
-        throw ("Import-VApp failed: " + ("$($_.Exception.Message)" -replace [regex]::Escape($password), '********'))
+        throw ("Deploying the OVA failed: " + ("$($_.Exception.Message)" -replace [regex]::Escape($password), '********'))
     }
     $vm = Get-VM -Name $VMName -ErrorAction Stop | Select-Object -First 1
     if ($standalone) {
@@ -959,6 +1028,188 @@ function HP-DeployRouter {
 }
 
 $global:HP_OvaDir = if ($env:HP_OVA_DIR) { $env:HP_OVA_DIR } else { '/var/lib/holodeck-portal/ova' }
+
+function HP-OvaMembers([string]$Path) {
+    # File names inside an OVA (a tar archive), in archive order.
+    Add-Type -AssemblyName System.Formats.Tar
+    $fs = [IO.File]::OpenRead($Path)
+    $r = [System.Formats.Tar.TarReader]::new($fs, $false)
+    try { while ($null -ne ($e = $r.GetNextEntry($false))) { $e.Name } } finally { $r.Dispose() }
+}
+
+function HP-ReadOvaMember([string]$Path, [string]$Member) {
+    # Opens one file inside an OVA for streaming (no extraction); dispose .Reader when done.
+    Add-Type -AssemblyName System.Formats.Tar
+    $fs = [IO.File]::OpenRead($Path)
+    $r = [System.Formats.Tar.TarReader]::new($fs, $false)
+    while ($null -ne ($e = $r.GetNextEntry($false))) {
+        if ($e.Name -eq $Member) { return [pscustomobject]@{ Reader = $r; Stream = $e.DataStream; Length = $e.Length } }
+    }
+    $r.Dispose()
+    throw "'$Member' was not found in $(Split-Path -Leaf $Path)."
+}
+
+function HP-OvaHolodeckLine([string]$Path) {
+    # The Holodeck release of a Holorouter OVA (e.g. 9.1.1), from the descriptor's file name inside the archive
+    # (holorouter-9.1.1.0868.ovf): the OVF itself carries no version. $null when it can't be told.
+    $ovf = HP-OvaMembers $Path | Where-Object { $_ -like '*.ovf' } | Select-Object -First 1
+    $m = [regex]::Match("$ovf", '(\d+\.\d+\.\d+)(\.\d+)*\.ovf$')
+    if ($m.Success) { $m.Groups[1].Value } else { $null }
+}
+
+function HP-AddNfcType {
+    if ('HpNfc' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+
+// Counts the bytes read, for upload progress.
+public class HpCountingStream : Stream {
+    private readonly Stream inner;
+    private long count;
+    public HpCountingStream(Stream s) { inner = s; }
+    public long Count { get { return Interlocked.Read(ref count); } }
+    public override bool CanRead { get { return true; } }
+    public override bool CanSeek { get { return false; } }
+    public override bool CanWrite { get { return false; } }
+    public override long Length { get { return inner.Length; } }
+    public override long Position { get { return Count; } set { throw new NotSupportedException(); } }
+    public override int Read(byte[] b, int o, int c) { int n = inner.Read(b, o, c); Interlocked.Add(ref count, n); return n; }
+    public override async Task<int> ReadAsync(byte[] b, int o, int c, CancellationToken t) { int n = await inner.ReadAsync(b, o, c, t); Interlocked.Add(ref count, n); return n; }
+    public override async ValueTask<int> ReadAsync(Memory<byte> b, CancellationToken t = default(CancellationToken)) { int n = await inner.ReadAsync(b, t); Interlocked.Add(ref count, n); return n; }
+    public override void Flush() { }
+    public override long Seek(long o, SeekOrigin s) { throw new NotSupportedException(); }
+    public override void SetLength(long v) { throw new NotSupportedException(); }
+    public override void Write(byte[] b, int o, int c) { throw new NotSupportedException(); }
+}
+
+public static class HpNfc {
+    // HTTPS that only accepts a server certificate with this SHA-256 (AA:BB:… or hex).
+    public static HttpClient CreatePinned(string sha256) {
+        string want = sha256.Replace(":", "").ToUpperInvariant();
+        var h = new HttpClientHandler();
+        h.ServerCertificateCustomValidationCallback = (req, cert, chain, errs) =>
+            cert != null && Convert.ToHexString(SHA256.HashData(cert.RawData)) == want;
+        var c = new HttpClient(h);
+        c.Timeout = Timeout.InfiniteTimeSpan;
+        return c;
+    }
+    public static Task<HttpResponseMessage> Upload(HttpClient c, string method, string url, string cookie, Stream body, long length) {
+        var req = new HttpRequestMessage(new HttpMethod(method), url);
+        var content = new StreamContent(body, 1 << 20);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/x-vnd.vmware-streamVmdk");
+        content.Headers.ContentLength = length;
+        req.Content = content;
+        req.Headers.TryAddWithoutValidation("Cookie", cookie);
+        return c.SendAsync(req);
+    }
+}
+'@
+}
+
+function HP-ImportOvaStandalone {
+    <#
+      Deploys an OVA on a standalone ESXi host. PowerCLI's Import-VApp can't upload there: the host hands out upload
+      URLs that name the host as '*', which PowerCLI doesn't replace on a direct host connection ("Invalid URI").
+      The same import through the vSphere API: import spec, ImportVApp lease, each disk streamed straight from the
+      OVA over HTTPS that only accepts the host's approved certificate. The lease is aborted on any failure, which
+      removes the half-created VM.
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)]$VMHost,
+        [Parameter(Mandatory)]$Datastore,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Networks,
+        [Parameter(Mandatory)][string]$HostSha256
+    )
+    HP-AddNfcType
+    $lease = $null
+    $client = $null
+    try {
+        $ovfName = HP-OvaMembers $Source | Where-Object { $_ -like '*.ovf' } | Select-Object -First 1
+        if (-not $ovfName) { throw "$(Split-Path -Leaf $Source) contains no OVF descriptor." }
+        $m = HP-ReadOvaMember $Source $ovfName
+        try { $ovfText = [IO.StreamReader]::new($m.Stream).ReadToEnd() } finally { $m.Reader.Dispose() }
+
+        $hostView = Get-View $VMHost.Id -Property Name, Parent, Network
+        $cr = Get-View $hostView.Parent -Property ResourcePool
+        $dcView = Get-View -ViewType Datacenter -Property VmFolder | Select-Object -First 1
+        $netViews = @(Get-View -Id $hostView.Network -Property Name)
+        $params = [VMware.Vim.OvfCreateImportSpecParams]::new()
+        $params.EntityName = $Name
+        $params.Locale = ''
+        $params.DeploymentOption = ''
+        $params.DiskProvisioning = 'thin'
+        $params.NetworkMapping = @(foreach ($k in $Networks.Keys) {
+                $pgName = "$($Networks[$k].Name)"
+                $nv = $netViews | Where-Object Name -eq $pgName | Select-Object -First 1
+                if (-not $nv) { throw "Port group '$pgName' was not found on $($hostView.Name)." }
+                $nm = [VMware.Vim.OvfNetworkMapping]::new(); $nm.Name = $k; $nm.Network = $nv.MoRef; $nm
+            })
+        $ovfManager = Get-View (Get-View ServiceInstance).Content.OvfManager
+        $spec = $ovfManager.CreateImportSpec($ovfText, $cr.ResourcePool, $Datastore.ExtensionData.MoRef, $params)
+        if ($spec.Error) { throw "The host rejected the OVA: $(($spec.Error | ForEach-Object { $_.LocalizedMessage }) -join '; ')" }
+
+        $rp = Get-View $cr.ResourcePool
+        $lease = Get-View ($rp.ImportVApp($spec.ImportSpec, $dcView.VmFolder, $hostView.MoRef))
+        while ("$($lease.State)" -eq 'initializing') { Start-Sleep -Seconds 1; $lease.UpdateViewData() }
+        if ("$($lease.State)" -ne 'ready') { throw "The host could not start the import: $($lease.Error.LocalizedMessage)" }
+
+        # The host names itself '*' in the upload addresses: use the address the portal signed in to.
+        $uploadHost = "$($global:DefaultVIServer.Name)"
+        $items = @(foreach ($du in $lease.Info.DeviceUrl) {
+                $fi = $spec.FileItem | Where-Object DeviceId -eq $du.ImportKey | Select-Object -First 1
+                if (-not $fi) { continue }
+                $mm = HP-ReadOvaMember $Source $fi.Path
+                $len = $mm.Length; $mm.Reader.Dispose()
+                [pscustomobject]@{ Url = ($du.Url -replace '^(https?://)\*', "`${1}$uploadHost"); Path = $fi.Path; Create = [bool]$fi.Create; Length = $len }
+            })
+        if (-not $items) { throw 'The host offered no upload address for the OVA disks.' }
+        $total = ($items | Measure-Object -Property Length -Sum).Sum
+        $client = [HpNfc]::CreatePinned($HostSha256)
+        $cookie = 'vmware_soap_session="' + "$($global:DefaultVIServer.SessionSecret)".Trim('"') + '"'
+        $done = 0
+        foreach ($it in $items) {
+            $mm = HP-ReadOvaMember $Source $it.Path
+            try {
+                $body = [HpCountingStream]::new($mm.Stream)
+                $method = if ($it.Create) { 'PUT' } else { 'POST' }
+                Write-Host ("Uploading {0} ({1:N1} GB) to {2}" -f $it.Path, ($it.Length / 1GB), $hostView.Name)
+                $task = [HpNfc]::Upload($client, $method, $it.Url, $cookie, $body, $it.Length)
+                $shown = -10
+                try {
+                    while (-not $task.Wait(5000)) {
+                        $pct = [int][math]::Min([double]99, 100.0 * ($done + $body.Count) / [math]::Max([double]1, [double]$total))
+                        $lease.HttpNfcLeaseProgress($pct)
+                        if ($pct -ge $shown + 10) { Write-Host "  $pct%"; $shown = $pct }
+                    }
+                } catch {
+                    $inner = $_.Exception; while ($inner.InnerException) { $inner = $inner.InnerException }
+                    throw "Uploading $($it.Path) to $($hostView.Name) failed: $($inner.Message) (the upload only accepts the host's approved certificate)"
+                }
+                $resp = $task.Result
+                if (-not $resp.IsSuccessStatusCode) { throw "Uploading $($it.Path) failed: HTTP $([int]$resp.StatusCode) $($resp.ReasonPhrase)" }
+                $done += $it.Length
+            } finally { $mm.Reader.Dispose() }
+        }
+        $lease.HttpNfcLeaseProgress(100)
+        $lease.HttpNfcLeaseComplete()
+        $lease = $null
+        Write-Host "Uploaded the OVA to $($hostView.Name)"
+    } catch {
+        if ($lease) { try { $lease.HttpNfcLeaseAbort($null) } catch { } }
+        throw
+    } finally {
+        if ($client) { $client.Dispose() }
+    }
+    Get-VM -Name $Name -ErrorAction Stop | Select-Object -First 1
+}
 
 function HP-OvfEnvironment([System.Collections.IDictionary]$Values) {
     # The OVF environment document vCenter would hand the VM, for standalone ESXi targets.
@@ -1115,6 +1366,88 @@ function HP-WaitRouterReady {
     throw "Timed out after $TimeoutMinutes minutes waiting for $phase on $Address."
 }
 
+function HP-ResetRouter {
+    <#
+      Holodeck's Reset-HoloRouter (with -ResetHoloDeckState where Holodeck has it), for a router with no lab: uninstalls the router's services
+      (DNS, FRR, GitLab, Authentik, Vault, Kubernetes), removes its lab networks and startup script, and clears
+      Holodeck's deployment state. Holodeck then reboots the router; the portal holds that reboot until this job has
+      finished (the reboot would end the job before it could report back) and starts it itself. Kubernetes and the
+      webtop are set up again by the router at boot. Returns the router's boot id, so the portal can tell when the
+      reboot has happened.
+    #>
+    $runtime = if ($env:HP_HOLODECK_RUNTIME) { $env:HP_HOLODECK_RUNTIME } else { '/holodeck-runtime' }
+    # Reset-HoloRouter works from a loaded configuration (its folders, log and state files).
+    $files = @(Get-ChildItem "$runtime/config/*-site-a.json" -ErrorAction SilentlyContinue)
+    if (-not $files) {
+        throw "There is no Holodeck configuration on this router, and Reset-HoloRouter needs one. Holodeck has not configured this router yet, so it has nothing to reset."
+    }
+    $pick = $files | Where-Object { (Get-Content -Raw $_.FullName | ConvertFrom-Json).holorouterStatus -eq 'Configured' } | Select-Object -First 1
+    if (-not $pick) { $pick = $files[0] }
+    HP-ImportConfig -ConfigID ($pick.Name -replace '-site-a\.json$', '') -Site a
+    $bootId = HP-BootId
+    $global:HP_RebootHeld = $false
+    # Holodeck runs `reboot` at the end; a function takes precedence over the program (as the Read-Host override does).
+    function global:reboot { $global:HP_RebootHeld = $true; Write-Host '[portal] Reboot held until the job has finished' }
+    try {
+        # -ResetHoloDeckState is new in Holodeck 9.1.1; the state files are cleared below for every version.
+        $resetArgs = @{}
+        if ((Get-Command Reset-HoloRouter).Parameters.ContainsKey('ResetHoloDeckState')) { $resetArgs.ResetHoloDeckState = $true }
+        Reset-HoloRouter @resetArgs | Out-Host
+    } finally {
+        Remove-Item function:global:reboot -ErrorAction SilentlyContinue
+    }
+    # Holodeck marks and clears only the configuration it loaded (and its other site). Every configuration on the
+    # router describes the same router, so all of them become NotConfigured with an empty state file.
+    foreach ($f in Get-ChildItem "$runtime/config/*-site-?.json") {
+        $c = Get-Content -Raw $f.FullName | ConvertFrom-Json
+        if ($c.PSObject.Properties['holorouterStatus'] -and $c.holorouterStatus -ne 'NotConfigured') {
+            $c.holorouterStatus = 'NotConfigured'
+            $c | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $f.FullName
+            if ($IsLinux) { chmod 640 $f.FullName }
+        }
+        if ($c.state -and (Test-Path -LiteralPath $c.state)) { Set-Content -LiteralPath $c.state -Value $null }
+    }
+    if (-not $global:HP_RebootHeld) { Write-Host '[portal] Holodeck did not ask for a reboot; rebooting anyway, as Reset-HoloRouter is documented to.' }
+    HP-ScheduleReboot
+    [ordered]@{ bootId = $bootId }
+}
+
+function HP-BootId { (Get-Content -Raw /proc/sys/kernel/random/boot_id).Trim() }
+
+function HP-ScheduleReboot {
+    # Reboots once the job has reported back (the portal reads the result within a few seconds).
+    & systemd-run --on-active=30 --unit=holoportal-reset-reboot --collect --quiet /usr/bin/systemctl reboot
+    if ($LASTEXITCODE -ne 0) { throw 'Could not schedule the reboot.' }
+    Write-Host 'The router reboots in 30 seconds.'
+}
+
+function HP-WaitRouterReset {
+    <#
+      Runs in the portal after HP-ResetRouter: waits for the router to come back with a new boot id, then for its
+      webtop to answer. Checked over SSH on the router itself, as Holodeck's reset restores a saved firewall.
+    #>
+    param([Parameter(Mandatory)][string]$Address, [Parameter(Mandatory)][string]$BootId, [int]$TimeoutMinutes = 45)
+    $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
+    $phase = 'reboot'
+    $said = ''
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $out = @(HP-Ssh $Address "cat /proc/sys/kernel/random/boot_id; curl -s -o /dev/null -m 10 -w '%{http_code}' http://127.0.0.1:30000/ || true")
+            if ($phase -ne 'webtop' -and "$($out[0])".Trim() -ne $BootId) { $phase = 'webtop' }
+            if ($phase -eq 'webtop' -and "$($out[1])".Trim() -in '200', '401') {
+                Write-Host "$Address has rebooted and its webtop is answering" -ForegroundColor Green
+                return
+            }
+        } catch {
+            if ($phase -eq 'reboot') { $phase = 'restart' }
+        }
+        $now = @{ reboot = 'Waiting for the router to reboot'; restart = 'Router is restarting'; webtop = 'Router is back; waiting for Kubernetes and the webtop to be set up again' }[$phase]
+        if ($now -ne $said) { Write-Host "$now ..."; $said = $now }
+        Start-Sleep -Seconds 20
+    }
+    throw "Timed out after $TimeoutMinutes minutes ($(@{ reboot = 'the router did not reboot'; restart = 'the router did not come back'; webtop = 'the webtop did not start' }[$phase]))."
+}
+
 # Every Holorouter OVA ships the same SSH host keys, so a pinned key can't tell routers apart (anyone with the
 # OVA holds the private key). Onboarding gives each router its own keys. New keys are made in a temporary folder,
 # swapped in, checked with `sshd -t` (the old keys come back if that fails) and loaded with a reload, which keeps
@@ -1164,12 +1497,15 @@ function HP-ConnectTargetStrict {
       Holodeck's own PowerCLI setting (user scope) is not changed.
     #>
     $t = $Global:config.Target
-    if ("$($t.targetHostApiType)" -ne 'VirtualCenter') { throw 'Strict vCenter verification applies to vCenter targets only.' }
+    # targetHostApiType is written by Holodeck's precheck, so a configuration that hasn't been prechecked yet has none;
+    # the portal asks for strict sign-in only for targets its inventory knows as vCenter. Refuse a known other type here
+    # and check the connected server below.
+    if ($t.targetHostApiType -and "$($t.targetHostApiType)" -ne 'VirtualCenter') { throw 'Strict vCenter verification applies to vCenter targets only.' }
     Set-PowerCLIConfiguration -Scope Session -InvalidCertificateAction Fail -Confirm:$false | Out-Null
     try {
         $cred = [System.Management.Automation.PSCredential]::new($t.username, (ConvertTo-SecureString -String $t.password -AsPlainText -Force))
         try {
-            Connect-VIServer -Server $t.hostname -Credential $cred -ErrorAction Stop | Out-Null
+            $vi = Connect-VIServer -Server $t.hostname -Credential $cred -ErrorAction Stop
         } catch {
             throw "vCenter $($t.hostname) failed strict certificate verification, so its credentials were not sent ($($_.Exception.Message)). If vCenter's certificate authority changed, approve the certificate again in the capacity profile; an administrator can also turn off 'Verify the vCenter sign-in strictly' in Settings -> Holorouters."
         }
@@ -1177,7 +1513,17 @@ function HP-ConnectTargetStrict {
         # Later connections in this job (ESXi guest file transfers) keep Holodeck's behaviour.
         Set-PowerCLIConfiguration -Scope Session -InvalidCertificateAction Ignore -Confirm:$false | Out-Null
     }
+    if ("$($vi.ProductLine)" -ne 'vpx') {
+        Disconnect-VIServer -Server $vi -Confirm:$false -ErrorAction SilentlyContinue
+        throw "$($t.hostname) is not a vCenter ($($vi.ProductLine)); strict vCenter verification applies to vCenter targets only."
+    }
     Write-Host "Signed in to vCenter $($t.hostname) with strict certificate verification" -ForegroundColor Green
+}
+
+function HP-TargetLabel([switch]$Capitalize) {
+    # How job messages name the deployment target: a standalone ESXi host or vCenter (the default before signing in).
+    $esx = $global:DefaultVIServer -and "$($global:DefaultVIServer.ProductLine)" -eq 'embeddedEsx'
+    if ($esx) { if ($Capitalize) { 'The ESXi host' } else { 'the ESXi host' } } else { 'vCenter' }
 }
 
 function HP-ConnectVCenterPinned([string]$VCenterSha256) {
@@ -1206,17 +1552,17 @@ function HP-OnboardDeployedRouter {
     try {
         HP-ConnectVCenterPinned $VCenterSha256
         $vm = Get-VM -Name $VMName -ErrorAction Stop | Select-Object -First 1
-        Write-Host "Onboarding $VMName through vCenter (VMware Tools): portal key and new SSH host keys"
+        Write-Host "Onboarding $VMName through $(HP-TargetLabel) (VMware Tools): portal key and new SSH host keys"
         $script = "mkdir -p /root/.ssh && chmod 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && " +
             "(grep -qxF '$PublicKey' /root/.ssh/authorized_keys || echo '$PublicKey' >> /root/.ssh/authorized_keys)`n" + $HP_RekeyScript
         $res = Invoke-VMScript -VM $vm -ScriptText $script -ScriptType Bash -GuestUser root -GuestPassword $password -ErrorAction Stop -WarningAction SilentlyContinue
         $fp = HP-FingerprintIn $res.ScriptOutput
         if ("$($res.ExitCode)" -ne '0' -or -not $fp) { throw "the guest script failed (exit $($res.ExitCode)): $("$($res.ScriptOutput)".Trim())" }
-        Write-Host "vCenter reports the router's new ed25519 host key as $fp" -ForegroundColor Green
+        Write-Host "$(HP-TargetLabel -Capitalize) reports the router's new ed25519 host key as $fp" -ForegroundColor Green
     } catch {
         $fp = $null
         $why = ("$($_.Exception.Message)" -replace [regex]::Escape($password), '********')
-        Write-Host "Could not onboard through vCenter ($why); using the SSH onboarding with your confirmation instead." -ForegroundColor Yellow
+        Write-Host "Could not onboard through $(HP-TargetLabel) ($why); using the SSH onboarding with your confirmation instead." -ForegroundColor Yellow
     }
     if ($fp) {
         # The key is in place and the host key known from the authenticated channel: from here on SSH only has to work.
@@ -1236,7 +1582,7 @@ function HP-OnboardDeployedRouter {
                 Write-Host "SSH to $Address not working yet (attempt $try of 6): $lastError"
             }
         }
-        throw "The router was set up through vCenter (portal key installed, host key $fp), but SSH to $Address doesn't work: $lastError. " +
+        throw "The router was set up through $(HP-TargetLabel) (portal key installed, host key $fp), but SSH to $Address doesn't work: $lastError. " +
             'Small packets get through but larger ones may not: check the MTU on every hop (the Holorouter uses MTU 8000 on eth0; a nested ESXi vSwitch at 1500 drops larger frames). The root password was not sent over SSH.'
     }
     HP-ConfirmRouterHostKey -Address $Address -VMName $VMName -SkipVCenter | Out-Null
@@ -1270,12 +1616,12 @@ function HP-ConfirmRouterHostKey {
             HP-ConnectTarget
         }
         $vm = Get-VM -Name $VMName -ErrorAction Stop | Select-Object -First 1
-        Write-Host "Asking vCenter to read the SSH host key inside $VMName (VMware Tools)"
+        Write-Host "Asking $(HP-TargetLabel) to read the SSH host key inside $VMName (VMware Tools)"
         $script = 'ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub'
         $res = Invoke-VMScript -VM $vm -ScriptText $script -ScriptType Bash -GuestUser root -GuestPassword $password -ErrorAction Stop -WarningAction SilentlyContinue
         $fp = [regex]::Match("$($res.ScriptOutput)", 'SHA256:[A-Za-z0-9+/]{43}').Value
         if (-not $fp) { throw "unexpected output from the guest: $("$($res.ScriptOutput)".Trim())" }
-        Write-Host "vCenter reports the router's ed25519 host key as $fp" -ForegroundColor Green
+        Write-Host "$(HP-TargetLabel -Capitalize) reports the router's ed25519 host key as $fp" -ForegroundColor Green
         $global:HP_ConfirmedHostKey = $fp
         return @{ fingerprint = $fp; method = 'vcenter' }
     } catch {
@@ -1283,7 +1629,7 @@ function HP-ConfirmRouterHostKey {
     }
 
     # Fallback: the administrator compares the key with the VM console.
-    Write-Host "Could not read the host key through vCenter ($why)." -ForegroundColor Yellow
+    Write-Host "Could not read the host key through $(HP-TargetLabel) ($why)." -ForegroundColor Yellow
     $lines = @(& ssh-keyscan -T 15 -t ed25519 $Address 2>$null | Where-Object { $_ -and $_ -notmatch '^#' })
     if (-not $lines) { throw "Could not read the SSH host key of $Address." }
     $tmp = [IO.Path]::GetTempFileName()

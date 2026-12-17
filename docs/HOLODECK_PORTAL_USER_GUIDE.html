@@ -516,7 +516,7 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 </ul>
 
 <h2>Cancelling a job</h2>
-<p>Click <span class="ui">Cancel</span> in the console and confirm. Holodeck is stopped mid-operation. A cancelled deployment marks the lab <span class="pill err">Failed</span>; you can retry it (Holodeck resumes from where it was) or remove the lab.</p>
+<p>Click <span class="ui">Cancel</span> in the console and confirm. Holodeck is stopped mid-operation. A cancelled deployment marks the lab <span class="pill err">Failed</span>; you can retry it (Holodeck resumes from where it was, except during the ESX host build) or remove the lab.</p>
 </section>
 
 <section class="section" id="network-pool" data-title="Network pool" data-group="Working with labs">
@@ -538,6 +538,7 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 <header class="sec-head"><div class="eyebrow">Working with labs</div><h1>Retry and remove</h1><p class="lead">Retry a failed deployment where it stopped, or remove a lab to delete its VMs and free its slot.</p></header>
 <h2>Retrying a failed deployment</h2>
 <p>When a deployment fails, read the end of the log (<span class="ui">View log</span> on the card). If the cause was temporary, or has been fixed, click <span class="ui">Retry deployment</span>. Holodeck resumes from its saved state instead of starting over.</p>
+<p>One stage can't be resumed: building the nested ESX hosts. If an attempt stopped there, Holodeck would build a second set of hosts with new names and leave the partly built ones behind, so the deployment is unlikely to succeed. The lab page then shows a warning, the card reads <span class="ui">Failed building the ESX hosts: remove and deploy again</span>, and <span class="ui">Retry deployment</span> asks you to confirm before it resumes. Remove the lab and deploy it again instead. If you resume anyway, check the target vCenter afterwards for leftover nested ESX VMs of the instance.</p>
 
 <h2>Removing a lab</h2>
 <ol class="steps">
@@ -573,7 +574,7 @@ html,body{margin:0;background:#080b13;color:#cbd5e1;font-family:'Inter',ui-sans-
 <tr><td>Job says "Waiting for the Holodeck lock…"</td><td>Another job is running on the same Holorouter</td><td>Wait; it starts automatically.</td></tr>
 <tr><td>A configuration is greyed out: "all Holorouters in use"</td><td>Every Holorouter for it has a lab</td><td>Try again later, or ask an administrator for more capacity.</td></tr>
 <tr><td>Your lab was suspended or shut down by itself</td><td>Nobody used it for the days your administrator set (you were notified first)</td><td><span class="ui">Resume</span> or <span class="ui">Power on</span>; use <span class="ui">Keep running</span> when you see the idle notice.</td></tr>
-<tr><td>Deployment failed</td><td>See the last lines of the log</td><td>Fix the cause or ask an administrator, then <span class="ui">Retry deployment</span>.</td></tr>
+<tr><td>Deployment failed</td><td>See the last lines of the log</td><td>Fix the cause or ask an administrator, then <span class="ui">Retry deployment</span>. If it stopped while building the ESX hosts, remove the lab and deploy again.</td></tr>
 <tr><td>Lab hostnames don't resolve or consoles don't open</td><td>Opened from your own browser instead of the webtop</td><td>Use Firefox inside the lab's webtop.</td></tr>
 <tr><td>Webtop asks for a login you don't have</td><td>The webtop password isn't in the credentials</td><td>Ask an administrator to set it.</td></tr>
 <tr><td>Credentials list is empty</td><td>Details not captured yet</td><td>Run <span class="ui">Refresh</span>.</td></tr>

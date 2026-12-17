@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { all, get, run } from '../db.js';
 import { audit } from '../audit.js';
 import { requireAdmin } from '../auth/session.js';
-import { setSecret, getSecret } from '../settings.js';
+import { setSecret, getSecret, getSettings } from '../settings.js';
 import { createJob, jobView } from '../holodeck/jobs.js';
 import { parseServices, parseSubnets } from '../holodeck/files.js';
 import { HttpError, getConfig, type ConfigRow } from '../labs.js';
@@ -18,12 +18,15 @@ import { fleetStaging, isPortalHost, renewHostKey, applyWebtopMode,
   forgetFailedRouter,
   getInventory,
   getProfile,
+  profileVersionMismatch,
   getRouter,
   importRouter,
+  resetRouter,
   listRouterLogs,
   listRouters,
   portalPublicKey,
   profileView,
+  ovaHolodeckLine,
   readRouterFile,
   refreshInventory,
   routerStaging,
@@ -57,6 +60,7 @@ const profileBody = z.object({
   cluster: z.string().min(1),
   resourcePool: z.string().optional(),
   folder: z.string().optional(),
+  labFolder: z.string().max(400).optional(),
   datastore: z.string().min(1),
   mgmtNetwork: z.string().min(1),
   trunkA: z.string().min(1),
@@ -214,7 +218,9 @@ export async function holorouterRoutes(app: FastifyInstance) {
   app.post('/api/admin/holorouters/:id/check', async (req) => {
     const admin = requireAdmin(req);
     const router = routerFor(req);
-    if (!['ready', 'attention', 'offline', 'error', 'onboarding'].includes(router.status)) {
+    // A reset whose follow-up jobs were lost (it never stays 'resetting' otherwise) can be checked out of it.
+    const stuck = router.status === 'resetting' && !get("SELECT 1 FROM jobs WHERE status IN ('queued','running','waiting_input') AND (holorouter_id = ? OR json_extract(params, '$.routerId') = ?)", router.id, router.id);
+    if (!stuck && !['ready', 'attention', 'offline', 'error', 'onboarding'].includes(router.status)) {
       throw new HttpError(409, `The router is ${router.status}`);
     }
     // A failed import is retried from the check (the key was installed before inspection started).
@@ -248,7 +254,10 @@ export async function holorouterRoutes(app: FastifyInstance) {
       await applyWebtopMode(getRouter(router.id)!);
     }
     if (body.profileId !== undefined) {
-      if (!getProfile(body.profileId)) throw new HttpError(400, 'Capacity profile not found');
+      const profile = getProfile(body.profileId);
+      if (!profile) throw new HttpError(400, 'Capacity profile not found');
+      const mismatch = profileVersionMismatch(router, profile);
+      if (mismatch) throw new HttpError(409, mismatch);
       if (get("SELECT 1 FROM labs WHERE holorouter_id = ? AND status <> 'removed'", router.id)) {
         throw new HttpError(409, 'The profile cannot change while the router has a lab.');
       }
@@ -260,6 +269,15 @@ export async function holorouterRoutes(app: FastifyInstance) {
     }
     audit(admin.id, 'holorouter.update', `holorouter:${router.id}`, body, req.ip);
     return { holorouter: routerView(getRouter(router.id)!) };
+  });
+
+  /** Reset-HoloRouter (and Holodeck's deployment state) on a router without a lab; the administrator types the router's name. */
+  app.post('/api/admin/holorouters/:id/reset', async (req) => {
+    const admin = requireAdmin(req);
+    const router = routerFor(req);
+    const body = z.object({ confirm: z.string() }).parse(req.body);
+    if (body.confirm !== router.name) throw new HttpError(400, `Type ${router.name} to confirm`);
+    return { job: jobView(resetRouter(admin, router, req.ip)) };
   });
 
   app.post('/api/admin/holorouters/:id/renew-host-key', async (req) => ({ job: jobView(renewHostKey(requireAdmin(req), routerFor(req), req.ip)) }));
@@ -295,7 +313,9 @@ export async function holorouterRoutes(app: FastifyInstance) {
 
   app.get('/api/admin/profiles', async (req) => {
     requireAdmin(req);
-    return { profiles: all<ProfileRow>('SELECT * FROM capacity_profiles ORDER BY name').map(profileView) };
+    // The Holodeck release of the OVA in Settings, when its file name names one: Deploy new only offers matching profiles.
+    const ovaUrl = getSettings().holorouters.ovaUrl;
+    return { profiles: all<ProfileRow>('SELECT * FROM capacity_profiles ORDER BY name').map(profileView), ovaRelease: ovaUrl ? ovaHolodeckLine(ovaUrl) : null };
   });
 
   app.post('/api/admin/profiles', async (req, reply) => {
